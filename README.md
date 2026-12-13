@@ -32,6 +32,18 @@ bin/stiletto replay examples/catalog.yaml
 
 The first run writes two books. The second reports `pages_processed: 0` because both pages are already in the checkpoint. The `replay` command applies the selectors to the locally archived pages. To check the site for changes, use `run` with `--fresh`. The other examples read an RSS feed and a JSON API from the same server.
 
+## Browse a CSV export
+
+Give the output a `.csv` extension to write a CSV and an HTML viewer together. This command reads the saved checkpoint and creates `exports/books.csv` and `exports/books.html`.
+
+```sh
+bin/stiletto export examples/catalog.yaml --output exports/books.csv
+```
+
+Open `books.html` directly in a browser to search all fields, sort columns, and browse records. The HTML embeds the data, styles, and Stiletto logo. Keep the CSV beside it to use **Download CSV**. To create both files at the end of a crawl, pass the same `--output exports/books.csv` to `stiletto run` or to a standalone spider. To build a viewer for an existing CSV, run `bin/stiletto view exports/books.csv`.
+
+To show photos, include an image field in your spider, for example `image_url: {css: 'img.cover', attr: src, type: url}` under `fields`. The viewer shows a clickable thumbnail for image URLs and supports galleries in an `images` column containing a JSON array of URLs. Remote photos load from their original host. For an offline export, keep the images alongside the CSV and use paths such as `./images/cover.jpg`.
+
 ## Write a spider
 
 ```yaml
@@ -68,6 +80,8 @@ A spider can start from `seeds`, `feeds`, or `sitemaps`. Their exact origins def
 | `build SPEC --output bin/spider` | Build a static binary with the specification embedded |
 | `export SPEC --format jsonl` | Write the current snapshot to standard output as JSONL |
 | `export SPEC --format parquet` | Write the current snapshot to standard output as Parquet |
+| `export SPEC --output FILE.csv` | Save the current snapshot as a CSV and a matching HTML viewer |
+| `view FILE.csv` | Generate the HTML viewer from an existing CSV |
 | `replay SPEC` | Apply the current selectors to archived public pages |
 | `diff SPEC` | Show detected additions, updates, and deletions |
 | `audit SPEC`, `scope SPEC`, `coverage SPEC` | Export audit events, access decisions, and observed responses by URL, respectively |

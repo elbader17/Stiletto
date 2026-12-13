@@ -7,13 +7,16 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 
 	"stiletto/internal/core"
+	"stiletto/internal/csvreport"
 	"stiletto/internal/extract"
 	"stiletto/internal/spec"
 	"stiletto/internal/store"
+	"stiletto/pkg/sdk"
 )
 
 const Version = "0.1.0"
@@ -24,14 +27,14 @@ func State() string {
 	}
 	return filepath.Join(".stiletto", "state.sqlite")
 }
-func Execute(ctx context.Context, data []byte, args []string, out, stderr io.Writer, protected ...string) (int, error) {
+func Execute(ctx context.Context, data []byte, args []string, out, stderr io.Writer, assets fs.FS, protected ...string) (int, error) {
 	f := flag.NewFlagSet("run", flag.ContinueOnError)
 	f.SetOutput(stderr)
 	state := f.String("state", State(), "SQLite path or PostgreSQL URL")
 	worker := f.Bool("worker", false, "join a PostgreSQL crawl as a shared worker")
 	fresh := f.Bool("fresh", false, "restart traversal and explicitly accept spec drift")
 	pages := f.Int("pages", 0, "lower the per-run page budget")
-	output := f.String("output", "", "write JSONL snapshot")
+	output := f.String("output", "", "write JSONL, or a .csv snapshot with an HTML viewer")
 	info := f.Bool("version", false, "print build information")
 	archive := f.Bool("from-archive", false, "print records re-extracted offline")
 	contact := f.String("contact", os.Getenv("STILETTO_CONTACT"), "operator contact override")
@@ -60,11 +63,8 @@ func Execute(ctx context.Context, data []byte, args []string, out, stderr io.Wri
 		return 1, e
 	}
 	if *output != "" {
-		paths := append([]string{*state, *state + "-shm", *state + "-wal", *state + ".lock"}, protected...)
-		for _, p := range paths {
-			if sameFile(*output, p) {
-				return 1, fmt.Errorf("record output conflicts with an input or state file")
-			}
+		if e = CheckOutput(*output, *state, protected...); e != nil {
+			return 1, e
 		}
 	}
 	open := store.Open
@@ -86,6 +86,14 @@ func Execute(ctx context.Context, data []byte, args []string, out, stderr io.Wri
 	}
 	defer db.Close()
 	if *archive {
+		if csvreport.IsCSV(*output) {
+			if err := csvreport.Export(ctx, *output, s.Names(), func(visit func(sdk.Record) error) error {
+				return replayRecords(ctx, s, db, visit)
+			}, assets); err != nil {
+				return 1, err
+			}
+			return 0, nil
+		}
 		return 0, Replay(ctx, s, db, out)
 	}
 	summary, e := core.Run(ctx, s, db, core.Options{Contact: *contact, Fresh: *fresh, PageLimit: *pages, Proxy: os.Getenv("STILETTO_PROXY")})
@@ -93,7 +101,12 @@ func Execute(ctx context.Context, data []byte, args []string, out, stderr io.Wri
 		return 1, e
 	}
 	if *output != "" {
-		if e = Snapshot(ctx, db, *output); e != nil {
+		if csvreport.IsCSV(*output) {
+			e = ExportCSV(ctx, s, db, *output, assets)
+		} else {
+			e = Snapshot(ctx, db, *output)
+		}
+		if e != nil {
 			return 1, e
 		}
 	}
@@ -107,6 +120,24 @@ func Execute(ctx context.Context, data []byte, args []string, out, stderr io.Wri
 		return 2, nil
 	}
 	return 0, nil
+}
+func ExportCSV(ctx context.Context, s spec.Spec, db *store.DB, path string, assets fs.FS) error {
+	return csvreport.Export(ctx, path, s.Names(), func(visit func(sdk.Record) error) error { return db.EachRecord(ctx, visit) }, assets)
+}
+func CheckOutput(path, state string, inputs ...string) error {
+	protected := append([]string{state, state + "-shm", state + "-wal", state + ".lock"}, inputs...)
+	outputs := []string{path}
+	if csvreport.IsCSV(path) {
+		outputs = append(outputs, csvreport.HTMLPath(path))
+	}
+	for _, dest := range outputs {
+		for _, input := range protected {
+			if sameFile(dest, input) {
+				return fmt.Errorf("record output conflicts with an input or state file")
+			}
+		}
+	}
+	return nil
 }
 func sameFile(a, b string) bool {
 	x, _ := filepath.Abs(a)
@@ -140,6 +171,10 @@ func Snapshot(ctx context.Context, db *store.DB, path string) error {
 	return os.Rename(f.Name(), path)
 }
 func Replay(ctx context.Context, s spec.Spec, db *store.DB, w io.Writer) error {
+	encoder := json.NewEncoder(w)
+	return replayRecords(ctx, s, db, func(r sdk.Record) error { return encoder.Encode(r) })
+}
+func replayRecords(ctx context.Context, s spec.Spec, db *store.DB, visit func(sdk.Record) error) error {
 	x, e := extract.Compile(s)
 	if e != nil {
 		return e
@@ -163,7 +198,7 @@ func Replay(ctx context.Context, s spec.Spec, db *store.DB, w io.Writer) error {
 		for _, r := range res.Records {
 			r.BodyHash = p.Hash
 			r.Egress = p.Egress
-			if e = json.NewEncoder(w).Encode(r); e != nil {
+			if e = visit(r); e != nil {
 				return e
 			}
 		}

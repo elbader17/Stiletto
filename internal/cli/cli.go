@@ -16,6 +16,7 @@ import (
 
 	"stiletto/internal/agent"
 	buildspider "stiletto/internal/build"
+	"stiletto/internal/csvreport"
 	"stiletto/internal/extract"
 	"stiletto/internal/fetch"
 	"stiletto/internal/politeness"
@@ -34,7 +35,9 @@ const usage = `Stiletto 0.1 — resumable public-data crawls
   stiletto dry-run SPEC FIXTURE
   stiletto check SPEC FIXTURE EXPECTED
   stiletto new --name NAME --seed URL --contact CONTACT --describe TEXT --out DIR [--fixture FILE]
-  stiletto export|replay|diff|audit|scope|coverage|metrics SPEC [--state PATH|DSN]
+  stiletto export SPEC [--state PATH|DSN] [--format jsonl|parquet|csv] [--output FILE.csv]
+  stiletto view FILE.csv
+  stiletto replay|diff|audit|scope|coverage|metrics SPEC [--state PATH|DSN]
   stiletto publish SPEC --to s3://bucket/key|gs://bucket/key [--format jsonl|parquet]
   stiletto notify SPEC --to https://hook|kafka://broker/topic
   stiletto raw|screenshot SPEC --url URL [--state PATH|DSN]
@@ -58,6 +61,15 @@ func Main(ctx context.Context, args []string, input io.Reader, out, stderr io.Wr
 			deps[k+"_path"] = path
 		}
 		return 0, json.NewEncoder(out).Encode(deps)
+	case "view":
+		if len(args) != 2 {
+			return 1, fmt.Errorf("usage: stiletto view FILE.csv")
+		}
+		if err := csvreport.View(ctx, args[1], sources); err != nil {
+			return 1, err
+		}
+		_, err := fmt.Fprintln(out, csvreport.HTMLPath(args[1]))
+		return 0, err
 	case "new":
 		return 0, author(ctx, args[1:], input, out, stderr)
 	case "run", "validate", "build", "dry-run", "check", "export", "replay", "diff", "audit", "scope", "coverage", "metrics", "notify", "publish", "raw", "screenshot":
@@ -72,7 +84,7 @@ func Main(ctx context.Context, args []string, input io.Reader, out, stderr io.Wr
 		return 1, e
 	}
 	if cmd == "run" {
-		return runner.Execute(ctx, data, args[2:], out, stderr, args[1])
+		return runner.Execute(ctx, data, args[2:], out, stderr, sources, args[1])
 	}
 	s, e := spec.Parse(data)
 	if e != nil {
@@ -145,14 +157,17 @@ func Main(ctx context.Context, args []string, input io.Reader, out, stderr io.Wr
 		}
 		return 0, buildspider.Binary(ctx, sources, s, data, *dest)
 	}
-	var dest, format, pageURL string
+	var dest, format, pageURL, output string
 	if cmd == "screenshot" || cmd == "raw" {
 		f.StringVar(&pageURL, "url", "", "archived page URL")
 	}
 	if cmd == "notify" || cmd == "publish" {
 		f.StringVar(&dest, "to", "", "delivery destination")
 	}
-	if cmd == "export" || cmd == "publish" {
+	if cmd == "export" {
+		f.StringVar(&output, "output", "", "CSV file to write with its HTML viewer")
+		f.StringVar(&format, "format", "", "jsonl, parquet, or csv")
+	} else if cmd == "publish" {
 		f.StringVar(&format, "format", "jsonl", "jsonl or parquet")
 	}
 	state := f.String("state", runner.State(), "SQLite path or PostgreSQL URL")
@@ -161,6 +176,22 @@ func Main(ctx context.Context, args []string, input io.Reader, out, stderr io.Wr
 	}
 	if f.NArg() != 0 {
 		return 1, fmt.Errorf("unexpected arguments")
+	}
+	if cmd == "export" {
+		if format == "" {
+			format = "jsonl"
+			if csvreport.IsCSV(output) {
+				format = "csv"
+			}
+		}
+		if format == "csv" || output != "" {
+			if format != "csv" || !csvreport.IsCSV(output) {
+				return 1, fmt.Errorf("CSV and HTML export requires --output FILE.csv")
+			}
+			if e = runner.CheckOutput(output, *state, args[1]); e != nil {
+				return 1, e
+			}
+		}
 	}
 	open := store.OpenReader
 	if cmd == "notify" {
@@ -173,7 +204,13 @@ func Main(ctx context.Context, args []string, input io.Reader, out, stderr io.Wr
 	defer db.Close()
 	switch cmd {
 	case "export":
-		e = publish.Snapshot(ctx, db, out, format)
+		if format == "csv" {
+			if e = runner.ExportCSV(ctx, s, db, output, sources); e == nil {
+				_, e = fmt.Fprintln(out, output, csvreport.HTMLPath(output))
+			}
+		} else {
+			e = publish.Snapshot(ctx, db, out, format)
+		}
 	case "raw", "screenshot":
 		e = db.Artifact(ctx, pageURL, cmd, out)
 	case "publish":

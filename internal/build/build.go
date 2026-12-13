@@ -45,6 +45,9 @@ func Binary(ctx context.Context, sources fs.FS, s spec.Spec, data []byte, dest s
 	if e = os.WriteFile(filepath.Join(dst, "spider.yaml"), data, 0600); e != nil {
 		return e
 	}
+	if e = os.Rename(filepath.Join(dir, "stiletto-logo.jpeg"), filepath.Join(dst, "stiletto-logo.jpeg")); e != nil {
+		return e
+	}
 	var fields strings.Builder
 	for i, k := range s.Names() {
 		typ := "string"
@@ -59,14 +62,16 @@ func Binary(ctx context.Context, sources fs.FS, s spec.Spec, data []byte, dest s
 		fmt.Fprintf(&fields, "Field%d %s %s\n", i+1, typ, strconv.Quote("json:"+strconv.Quote(k)))
 	}
 	src := `package main
-import ("context";_ "embed";"fmt";"os";"os/signal";"syscall";"stiletto/internal/runner")
+import ("context";"embed";"fmt";"os";"os/signal";"syscall";"stiletto/internal/runner")
 //go:embed spider.yaml
 var data []byte
+//go:embed stiletto-logo.jpeg
+var assets embed.FS
 type Record struct {
 ` + fields.String() + `}
 func main(){
  ctx,cancel:=signal.NotifyContext(context.Background(),os.Interrupt,syscall.SIGTERM)
- code,err:=runner.Execute(ctx,data,os.Args[1:],os.Stdout,os.Stderr)
+ code,err:=runner.Execute(ctx,data,os.Args[1:],os.Stdout,os.Stderr,assets)
  cancel()
  if err!=nil{fmt.Fprintln(os.Stderr,err);if code==0{code=1}}
  os.Exit(code)

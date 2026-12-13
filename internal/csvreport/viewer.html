@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <link rel="icon" href="data:,">
+  <title>{{.Title}} · Stiletto</title>
+  <style>:root { --brand-image: url("{{.Logo}}"); } {{.Styles}}</style>
+</head>
+<body>
+  <header class="mast"><div class="frame mast-inner">
+    <div class="identity"><span class="wordmark" role="img" aria-label="Stiletto"></span><span class="viewer-label">Data viewer</span></div>
+    <a class="download" href="{{.Link}}" download="{{.File}}"><span aria-hidden="true">↓</span> Download CSV</a>
+  </div></header>
+  <main class="frame">
+    <section class="hero" aria-labelledby="dataset-title">
+      <div class="hero-text"><h1 id="dataset-title">{{.Title}}</h1>
+        <div class="metrics"><span><strong id="total">0</strong> records</span><span><strong>{{len .Header}}</strong> columns</span></div>
+      </div>
+      <div class="art" aria-hidden="true"><div class="orbit"></div><div class="blade"></div></div>
+    </section>
+    <section class="data" aria-labelledby="records-title">
+      <div class="tools"><h2 id="records-title">Records</h2>
+        <label class="search"><span aria-hidden="true"></span><input id="search" type="search" placeholder="Search records" aria-label="Search all fields" autocomplete="off"></label>
+      </div>
+      <div class="table-scroll" tabindex="0" role="region" aria-label="Exported records">
+        <table><thead><tr id="columns"></tr></thead><tbody id="body"></tbody></table>
+      </div>
+      <p class="empty" id="empty" hidden></p>
+      <div class="pager"><output id="range" aria-live="polite"></output>
+        <div class="pages"><button type="button" id="previous" aria-label="Previous page">‹</button><span id="page"></span><button type="button" id="next" aria-label="Next page">›</button></div>
+      </div>
+    </section>
+    <noscript>Enable JavaScript to browse the records, or use Download CSV.</noscript>
+  </main>
+  <dialog id="preview" aria-labelledby="preview-title">
+    <div class="dialog-head"><h2 id="preview-title">Image preview</h2><button id="close" aria-label="Close image preview">×</button></div>
+    <img id="full-image" alt="">
+    <a id="original" target="_blank" rel="noopener noreferrer">Open original image ↗</a>
+  </dialog>
+  <script type="application/json" id="fields">{{.Header}}</script>
