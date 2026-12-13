@@ -1,0 +1,26 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: stiletto
+spec:
+  schedule: "0 * * * *"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: crawler
+              image: stiletto:0.1
+              args: [run, /config/spider.yaml]
+              env:
+                - name: STILETTO_STATE
+                  valueFrom:
+                    secretKeyRef: {name: stiletto, key: postgres-url}
+              volumeMounts:
+                - {name: spider, mountPath: /config, readOnly: true}
+          volumes:
+            - name: spider
+              configMap: {name: stiletto-spec}

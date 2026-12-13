@@ -1,0 +1,312 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Stiletto spider v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "name",
+    "contact",
+    "fields"
+  ],
+  "anyOf": [
+    {
+      "required": [
+        "seeds"
+      ]
+    },
+    {
+      "required": [
+        "feeds"
+      ]
+    },
+    {
+      "required": [
+        "sitemaps"
+      ]
+    }
+  ],
+  "not": {
+    "required": [
+      "items",
+      "json_items"
+    ]
+  },
+  "properties": {
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "version": {
+      "const": 1
+    },
+    "contact": {
+      "type": "string",
+      "minLength": 1
+    },
+    "seeds": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "format": "uri",
+        "pattern": "^https?://"
+      }
+    },
+    "feeds": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "format": "uri",
+        "pattern": "^https?://"
+      }
+    },
+    "sitemaps": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "format": "uri",
+        "pattern": "^https?://"
+      }
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "string",
+          "pattern": "^/"
+        }
+      }
+    },
+    "follow": {
+      "type": "string",
+      "minLength": 1
+    },
+    "items": {
+      "type": "string",
+      "minLength": 1
+    },
+    "json_items": {
+      "type": "string",
+      "minLength": 1
+    },
+    "wait_for": {
+      "type": "string",
+      "minLength": 1
+    },
+    "fields": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "css": {
+            "type": "string",
+            "minLength": 1
+          },
+          "xpath": {
+            "type": "string",
+            "minLength": 1
+          },
+          "jsonpath": {
+            "type": "string",
+            "minLength": 1
+          },
+          "jsonld": {
+            "type": "string",
+            "minLength": 1
+          },
+          "regex": {
+            "type": "string",
+            "minLength": 1
+          },
+          "attr": {
+            "type": "string",
+            "minLength": 1
+          },
+          "type": {
+            "enum": [
+              "string",
+              "int",
+              "number",
+              "bool",
+              "url",
+              "date",
+              "currency"
+            ]
+          },
+          "required": {
+            "type": "boolean"
+          }
+        },
+        "oneOf": [
+          {
+            "required": [
+              "css"
+            ]
+          },
+          {
+            "required": [
+              "xpath"
+            ]
+          },
+          {
+            "required": [
+              "jsonpath"
+            ]
+          },
+          {
+            "required": [
+              "jsonld"
+            ]
+          },
+          {
+            "required": [
+              "regex"
+            ]
+          }
+        ]
+      }
+    },
+    "key": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "render": {
+      "type": "boolean"
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "workers": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        },
+        "pages": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "depth": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 134217728
+        },
+        "retries": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 8
+        },
+        "delay": {
+          "type": "string",
+          "minLength": 1
+        },
+        "timeout": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "egress": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "provider": {
+            "type": "string",
+            "minLength": 1
+          },
+          "region": {
+            "type": "string",
+            "minLength": 1
+          },
+          "proxy_env": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+          },
+          "requests": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unit_cost_micros": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "id",
+          "provider",
+          "proxy_env"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "api_access": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "bearer_env": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+          },
+          "entitlement": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "bearer_env",
+          "entitlement"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "screenshot": {
+      "type": "boolean"
+    },
+    "hosts": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "delay": {
+            "type": "string"
+          },
+          "margin": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "path_delays": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "vendor": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

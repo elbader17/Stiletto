@@ -1,0 +1,143 @@
+# Stiletto
+
+Stiletto is a Go framework for extracting data from web pages and APIs with declarative spiders. The CLI follows links within the spider's scope and enforces each origin's crawl rules. It commits records, newly discovered URLs, and crawl progress in one transaction. Each record includes its source URL, spider name, access classification, network route, and content hash.
+
+## Run the local example
+
+Build on Linux with Go 1.23 or later. Python 3 serves the example site. Spiders that render JavaScript also need Chromium.
+
+```sh
+make build
+bin/stiletto validate examples/catalog.yaml
+bin/stiletto dry-run examples/catalog.yaml testdata/site/catalog.html
+```
+
+To try pagination, auditing, and checkpoint recovery, start the example site in one terminal.
+
+```sh
+python3 -m http.server 8080 --bind 127.0.0.1 --directory testdata/site
+```
+
+In another terminal, run the catalog spider twice and replay its archive.
+
+```sh
+bin/stiletto run examples/catalog.yaml --output .stiletto/books.jsonl
+bin/stiletto run examples/catalog.yaml
+bin/stiletto replay examples/catalog.yaml
+```
+
+The first run writes two books. The second reports `pages_processed: 0` because both pages are already in the checkpoint. The `replay` command applies the selectors to the locally archived pages. To check the site for changes, use `run` with `--fresh`. The other examples read an RSS feed and a JSON API from the same server.
+
+## Write a spider
+
+```yaml
+version: 1
+name: catalog
+contact: operator@example.invalid
+seeds: [http://127.0.0.1:8080/catalog.html]
+items: 'article[itemtype="Book"]'
+fields:
+  isbn: {css: '[data-isbn]', attr: data-isbn, required: true}
+  title: {css: h2, required: true}
+  price: {xpath: './/span[@class="price"]', type: currency}
+key: [isbn]
+follow: 'a[rel="next"]'
+limits: {pages: 100, depth: 2, workers: 4, delay: 1s, timeout: 20s}
+```
+
+Supply an operator contact that the site owner can reach. You can set it at runtime with `STILETTO_CONTACT`. The `pages` limit counts queue entries processed per invocation, including redirect hops and skipped entries. The `workers` limit controls how many origins can run concurrently. Each origin handles one request at a time and shares its budget across `robots.txt`, pages, and browser resources.
+
+The optional `hosts` map configures each origin's minimum `delay`, the fraction of its advertised rate limit to use (`margin`, default 0.8), and minimum delays for path prefixes (`path_delays`). The engine honors `Crawl-delay`, `Retry-After`, and advertised quota windows.
+
+Each field takes a CSS selector, XPath, JSONPath, JSON-LD query, or regular expression. Use `attr` to extract an attribute and `json_items` to select rows from a JSON response. Field types are `string`, `int`, `number`, `currency`, `date`, `bool`, and `url`. If a required field is missing, the engine records an error in the page's audit trail. A stable key such as an ISBN lets you track the same record across runs. The default key uses the page URL and row position.
+
+A spider can start from `seeds`, `feeds`, or `sitemaps`. Their exact origins define the default scope. Use `scope` to restrict path prefixes per origin. The engine normalizes and deduplicates links and checks redirect destinations. YAML and TOML accept the same fields. The CLI validates relationships between fields and compiles selectors. Editors can use the [spider schema](schema/spider.json).
+
+## CLI commands
+
+| Command | Result |
+| --- | --- |
+| `validate SPEC` | Validate the specification, scope, limits, and selectors |
+| `dry-run SPEC FIXTURE` | Extract records from a local HTML or JSON sample |
+| `check SPEC FIXTURE EXPECTED` | Compare extracted records with the expected output |
+| `run SPEC --pages N` | Process up to N queue entries and checkpoint the remaining work |
+| `build SPEC --output bin/spider` | Build a static binary with the specification embedded |
+| `export SPEC --format jsonl` | Write the current snapshot to standard output as JSONL |
+| `export SPEC --format parquet` | Write the current snapshot to standard output as Parquet |
+| `replay SPEC` | Apply the current selectors to archived public pages |
+| `diff SPEC` | Show detected additions, updates, and deletions |
+| `audit SPEC`, `scope SPEC`, `coverage SPEC` | Export audit events, access decisions, and observed responses by URL, respectively |
+| `metrics SPEC` | Export counters in Prometheus format |
+| `publish SPEC --to s3://bucket/key` | Publish a JSONL or Parquet snapshot to S3 or to GCS with a `gs://` destination |
+| `notify SPEC --to DESTINATION` | Deliver changes to an HTTPS webhook or `kafka://broker/topic` |
+| `doctor` | Show the Go environment, storage backend, and detected browsers |
+
+Commands that read the checkpoint accept `--state`. The default SQLite database is `.stiletto/state.sqlite`. Set `STILETTO_STATE` to a PostgreSQL URL to use PostgreSQL. A standalone spider accepts the `run` flags as well as `--version` and `--from-archive`.
+
+```sh
+bin/stiletto build examples/catalog.yaml --output bin/books
+bin/books --state .stiletto/books.sqlite --output .stiletto/books.jsonl
+bin/books --version
+```
+
+The JSON summary reports pages processed, records written, changes, and queue status. Exit codes are `0` for success, `1` for an execution error, `2` for a partial result, and `3` for a blocked origin. If the spider's specification hash changes, use a new state database or explicitly start a fresh crawl. With the same hash, `--fresh` restarts traversal and uses available HTTP validators. With a different hash, it replaces that spider's checkpoint, page index, and records. Both operations preserve its audit history.
+
+## Rendering and access
+
+Set `render: true` to use Chromium and `wait_for` to wait for a CSS selector. The browser receives the public document and same-origin resources declared by `script[src]` or `link[href]`. A source page can declare a JavaScript data dependency with `<link rel="preload" as="fetch" href="…">`. The gateway enforces scope, robots rules, request budgets, and access classification on each resource. Each page can load up to 32 resources and uses the configured timeout and size limits.
+
+Set `screenshot: true` to archive a PNG of the public page. Use `stiletto screenshot SPEC --url URL` to export the screenshot and `stiletto raw SPEC --url URL` to export the original response.
+
+In anonymous mode, the engine withholds responses that negotiate cookies, indicate private content, or require authorization. It makes this decision before extraction and archiving. An explicit block stops the affected origin while other origins continue. The coverage report includes the observation time, evidence, and network route for each visited URL.
+
+For a JSON API that your organization licenses or that serves your own account, declare the exact endpoint as a seed and configure its authorization. The engine reads the token from the environment, marks extracted records as `OperatorEntitled`, and discards the response body after extraction.
+
+```yaml
+api_access:
+  https://api.example.org/v1/own-feed:
+    bearer_env: MY_FEED_TOKEN
+    entitlement: Feed licensed to my organization
+```
+
+Use `STILETTO_PROXY` for a corporate proxy. A route declared for a specific origin takes precedence and stays pinned to that origin. Its request count includes `robots.txt` and Chromium resources and persists in the checkpoint.
+
+```yaml
+egress:
+  https://api.example.org:
+    id: south-office
+    provider: corporate
+    region: ar
+    proxy_env: CORPORATE_PROXY_URL
+    requests: 1000
+    unit_cost_micros: 5
+```
+
+## Model-assisted authoring
+
+The `new` command supports OpenAI-compatible chat endpoints, including Ollama. To use Anthropic, set `STILETTO_MODEL_API=anthropic` and use its Messages endpoint. Set `STILETTO_MODEL_URL` to the full operation URL, `STILETTO_MODEL` to the model name, and `STILETTO_MODEL_KEY` to the provider credential.
+
+```sh
+bin/stiletto new --name books --seed http://127.0.0.1:8080/catalog.html \
+  --contact operator@example.org --describe "ISBN, title, and price for each book" \
+  --fixture testdata/site/catalog.html --out books
+bin/stiletto check books/spider.yaml books/fixture.html books/expected.json
+```
+
+The authoring tool sends the model a bounded representation of the sample, restricts proposals to extraction rules, and validates up to three proposals against the sample. It shows the YAML and up to three sample records for approval. Once approved, it saves the specification, fixture, expected records, and authoring calls. Omit `--fixture` to fetch a public sample from the seed through the gateway. With the same fixture and description, `--recording books/authoring.json` replays the saved proposals locally. A saved spider runs independently of the model provider.
+
+## Deployment and testing
+
+PostgreSQL allows one runner per spider by default. To distribute a crawl, start each process with `run SPEC --worker` and the same `STILETTO_STATE`. Workers share a queue and acquire a lock on the origin before dispatch. Each worker commits records and newly discovered URLs together. If it dies, PostgreSQL releases the lock and the pending page becomes available again. SQLite runners use an operating system file lock.
+
+S3 uses the AWS SDK credential chain. GCS uses Application Default Credentials. Webhooks receive an idempotency key for each event and accept `STILETTO_WEBHOOK_TOKEN` for authentication. Kafka uses the event's idempotency key as its message key. The delivery cursor advances after acknowledgment. Consumers should use the key to deduplicate events if the sender crashes between acknowledgment and checkpointing.
+
+For OTLP/HTTP traces, set `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`. The runtime image supports HTTP spiders. Rendering jobs need an image with Chromium. Building standalone spiders requires the Go toolchain and either access to the Go modules or a populated module cache. See the [Docker, systemd, and Kubernetes deployment templates](deploy).
+
+```sh
+make lint test
+make browser     # Requires an installed Chromium browser
+make postgres    # Starts a disposable PostgreSQL instance with Docker
+make smoke       # Builds a spider, tests recovery after SIGKILL, and replays offline
+```
+
+The Go API exposes `stiletto.Parse`, `stiletto.Run`, middleware, and custom detectors. See the [public request and record types](pkg/sdk) and the [implementation roadmap](docs/roadmap.md).

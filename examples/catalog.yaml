@@ -1,0 +1,12 @@
+version: 1
+name: catalog
+contact: operator@example.invalid
+seeds: [http://127.0.0.1:8080/catalog.html]
+items: article[itemtype="Book"]
+fields:
+  isbn: {css: "[data-isbn]", attr: data-isbn, required: true}
+  title: {css: h2, required: true}
+  price: {xpath: './/span[@class="price"]', type: currency, required: true}
+key: [isbn]
+follow: 'a[rel="next"]'
+limits: {pages: 10, depth: 1, delay: 250ms}

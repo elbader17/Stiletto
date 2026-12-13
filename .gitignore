@@ -1,0 +1,8 @@
+/bin/
+/.stiletto/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+.env
+coverage.out
+*.sqlite.lock

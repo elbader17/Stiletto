@@ -1,0 +1,9 @@
+version: 1
+name: observations
+contact: operator@example.invalid
+seeds: [http://127.0.0.1:8080/observations.json]
+json_items: '$.observations[*]'
+fields:
+  station: {jsonpath: '$.station', required: true}
+  temperature: {jsonpath: '$.temperature', type: number, required: true}
+key: [station]

@@ -1,0 +1,12 @@
+[Unit]
+Description=Run the installed Stiletto spider
+After=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+StateDirectory=stiletto
+Environment=STILETTO_STATE=/var/lib/stiletto/state.sqlite
+EnvironmentFile=-/etc/stiletto/environment
+ExecStart=/usr/local/bin/stiletto run /etc/stiletto/spider.yaml
+SuccessExitStatus=2

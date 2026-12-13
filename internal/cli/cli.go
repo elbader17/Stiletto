@@ -1,0 +1,302 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+
+	"stiletto/internal/agent"
+	buildspider "stiletto/internal/build"
+	"stiletto/internal/extract"
+	"stiletto/internal/fetch"
+	"stiletto/internal/politeness"
+	"stiletto/internal/publish"
+	"stiletto/internal/runner"
+	"stiletto/internal/spec"
+	"stiletto/internal/store"
+	"stiletto/pkg/sdk"
+)
+
+const usage = `Stiletto 0.1 — resumable public-data crawls
+
+  stiletto validate SPEC
+  stiletto run SPEC [--state PATH|DSN] [--pages N] [--output FILE] [--fresh]
+  stiletto build SPEC --output BINARY
+  stiletto dry-run SPEC FIXTURE
+  stiletto check SPEC FIXTURE EXPECTED
+  stiletto new --name NAME --seed URL --contact CONTACT --describe TEXT --out DIR [--fixture FILE]
+  stiletto export|replay|diff|audit|scope|coverage|metrics SPEC [--state PATH|DSN]
+  stiletto publish SPEC --to s3://bucket/key|gs://bucket/key [--format jsonl|parquet]
+  stiletto notify SPEC --to https://hook|kafka://broker/topic
+  stiletto raw|screenshot SPEC --url URL [--state PATH|DSN]
+  stiletto doctor | version
+`
+
+func Main(ctx context.Context, args []string, input io.Reader, out, stderr io.Writer, sources fs.FS) (int, error) {
+	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
+		_, e := fmt.Fprint(out, usage)
+		return 0, e
+	}
+	cmd := args[0]
+	switch cmd {
+	case "version", "--version":
+		_, e := fmt.Fprintln(out, runner.Version)
+		return 0, e
+	case "doctor":
+		deps := map[string]any{"stiletto": runner.Version, "go": runtime.Version(), "state": dbType(runner.State())}
+		for _, k := range []string{"go", "chromium", "google-chrome"} {
+			path, _ := exec.LookPath(k)
+			deps[k+"_path"] = path
+		}
+		return 0, json.NewEncoder(out).Encode(deps)
+	case "new":
+		return 0, author(ctx, args[1:], input, out, stderr)
+	case "run", "validate", "build", "dry-run", "check", "export", "replay", "diff", "audit", "scope", "coverage", "metrics", "notify", "publish", "raw", "screenshot":
+	default:
+		return 1, fmt.Errorf("unknown command %q\n%s", cmd, usage)
+	}
+	if len(args) < 2 {
+		return 1, fmt.Errorf("%s needs a spider spec", cmd)
+	}
+	data, e := os.ReadFile(args[1])
+	if e != nil {
+		return 1, e
+	}
+	if cmd == "run" {
+		return runner.Execute(ctx, data, args[2:], out, stderr, args[1])
+	}
+	s, e := spec.Parse(data)
+	if e != nil {
+		return 1, e
+	}
+	x, e := extract.Compile(s)
+	if e != nil {
+		return 1, e
+	}
+	f := flag.NewFlagSet(cmd, flag.ContinueOnError)
+	f.SetOutput(stderr)
+	switch cmd {
+	case "validate":
+		if len(args) != 2 {
+			return 1, fmt.Errorf("usage: stiletto validate SPEC")
+		}
+		return 0, json.NewEncoder(out).Encode(map[string]any{"valid": true, "name": s.Name, "hash": s.Hash()})
+	case "dry-run", "check":
+		if cmd == "dry-run" && len(args) != 3 || cmd == "check" && len(args) != 4 {
+			return 1, fmt.Errorf("spec and fixture required; check also requires expected JSON")
+		}
+		b, e := os.ReadFile(args[2])
+		if e != nil {
+			return 1, e
+		}
+		u := firstURL(s)
+		result, e := x.Extract(u, b, media(args[2], b), "")
+		if e != nil {
+			return 1, e
+		}
+		if cmd == "check" {
+			b, e = os.ReadFile(args[3])
+			if e != nil {
+				return 1, e
+			}
+			var expected []sdk.Record
+			dec := json.NewDecoder(bytes.NewReader(b))
+			dec.UseNumber()
+			if e = dec.Decode(&expected); e != nil {
+				return 1, e
+			}
+			actual, _ := json.Marshal(result.Records)
+			want, _ := json.Marshal(expected)
+			if !bytes.Equal(actual, want) {
+				return 1, fmt.Errorf("fixture records differ from %s", args[3])
+			}
+			_, e = fmt.Fprintln(out, "ok")
+			return 0, e
+		}
+		for _, r := range result.Records {
+			if e = json.NewEncoder(out).Encode(r); e != nil {
+				return 1, e
+			}
+		}
+		return 0, nil
+	case "build":
+		dest := f.String("output", "", "standalone binary path")
+		if e = f.Parse(args[2:]); e != nil {
+			return 1, e
+		}
+		if *dest == "" || f.NArg() > 0 {
+			return 1, fmt.Errorf("build requires --output BINARY")
+		}
+		info, e := os.Stat(*dest)
+		if e == nil {
+			src, _ := os.Stat(args[1])
+			if os.SameFile(info, src) {
+				return 1, fmt.Errorf("output conflicts with spec")
+			}
+		}
+		return 0, buildspider.Binary(ctx, sources, s, data, *dest)
+	}
+	var dest, format, pageURL string
+	if cmd == "screenshot" || cmd == "raw" {
+		f.StringVar(&pageURL, "url", "", "archived page URL")
+	}
+	if cmd == "notify" || cmd == "publish" {
+		f.StringVar(&dest, "to", "", "delivery destination")
+	}
+	if cmd == "export" || cmd == "publish" {
+		f.StringVar(&format, "format", "jsonl", "jsonl or parquet")
+	}
+	state := f.String("state", runner.State(), "SQLite path or PostgreSQL URL")
+	if e = f.Parse(args[2:]); e != nil {
+		return 1, e
+	}
+	if f.NArg() != 0 {
+		return 1, fmt.Errorf("unexpected arguments")
+	}
+	open := store.OpenReader
+	if cmd == "notify" {
+		open = store.Open
+	}
+	db, e := open(ctx, *state, s.Name)
+	if e != nil {
+		return 1, e
+	}
+	defer db.Close()
+	switch cmd {
+	case "export":
+		e = publish.Snapshot(ctx, db, out, format)
+	case "raw", "screenshot":
+		e = db.Artifact(ctx, pageURL, cmd, out)
+	case "publish":
+		e = publish.Object(ctx, db, dest, format)
+	case "notify":
+		e = publish.Changes(ctx, db, dest)
+	case "replay":
+		e = runner.Replay(ctx, s, db, out)
+	case "diff":
+		e = db.Events(ctx, []string{"change"}, out)
+	case "scope":
+		e = db.Events(ctx, []string{"scope"}, out)
+	case "coverage":
+		e = db.Coverage(ctx, out)
+	case "audit":
+		e = db.Events(ctx, nil, out)
+	case "metrics":
+		e = db.Metrics(ctx, out)
+	}
+	return 0, e
+}
+func dbType(state string) string {
+	if strings.HasPrefix(state, "postgres") {
+		return "postgres"
+	}
+	return "sqlite"
+}
+func firstURL(s spec.Spec) string {
+	for _, group := range [][]string{s.Seeds, s.Sitemaps, s.Feeds} {
+		if len(group) > 0 {
+			return group[0]
+		}
+	}
+	return ""
+}
+func media(path string, b []byte) string {
+	if strings.EqualFold(filepath.Ext(path), ".json") || json.Valid(b) {
+		return "application/json"
+	}
+	return "text/html"
+}
+func author(ctx context.Context, args []string, input io.Reader, out, stderr io.Writer) error {
+	f := flag.NewFlagSet("new", flag.ContinueOnError)
+	f.SetOutput(stderr)
+	var o agent.Options
+	f.StringVar(&o.Name, "name", "", "spider name")
+	f.StringVar(&o.Seed, "seed", "", "public entry URL")
+	f.StringVar(&o.Contact, "contact", os.Getenv("STILETTO_CONTACT"), "operator contact")
+	f.StringVar(&o.Description, "describe", "", "fields to extract")
+	f.StringVar(&o.Directory, "out", "", "destination directory")
+	fixture := f.String("fixture", "", "local HTML or JSON sample")
+	recording := f.String("recording", "", "replay recorded model responses with a local fixture")
+	f.BoolVar(&o.Approve, "approve", false, "approve generated artifact non-interactively")
+	if e := f.Parse(args); e != nil {
+		return e
+	}
+	if f.NArg() > 0 || o.Directory == "" || o.Name == "" || o.Seed == "" || o.Description == "" {
+		return fmt.Errorf("new requires --out, --name, --seed and --describe")
+	}
+	if e := spec.ValidateContact(o.Contact); e != nil {
+		return e
+	}
+	var provider agent.Provider
+	var e error
+	if *recording != "" {
+		if *fixture == "" {
+			return fmt.Errorf("recording replay requires a local fixture")
+		}
+		provider, e = agent.LoadRecording(*recording)
+		if e != nil {
+			return e
+		}
+	} else {
+		chat := agent.Chat{Endpoint: os.Getenv("STILETTO_MODEL_URL"), Token: os.Getenv("STILETTO_MODEL_KEY"), Model: os.Getenv("STILETTO_MODEL"), Anthropic: os.Getenv("STILETTO_MODEL_API") == "anthropic"}
+		if chat.Endpoint == "" || chat.Model == "" {
+			return fmt.Errorf("set STILETTO_MODEL_URL and STILETTO_MODEL for authoring")
+		}
+		provider = chat
+	}
+	if *fixture != "" {
+		o.Fixture, e = os.ReadFile(*fixture)
+		o.Media = media(*fixture, o.Fixture)
+	} else {
+		o.Fixture, o.Media, e = sample(ctx, o)
+	}
+	if e != nil {
+		return e
+	}
+	o.Input = input
+	o.Preview = out
+	return agent.Author(ctx, provider, o)
+}
+func sample(ctx context.Context, o agent.Options) ([]byte, string, error) {
+	seedSpec := map[string]any{"version": 1, "name": o.Name, "seeds": []string{o.Seed}, "contact": o.Contact, "fields": map[string]any{"title": map[string]string{"css": "title"}}}
+	raw, _ := json.Marshal(seedSpec)
+	s, e := spec.Parse(raw)
+	if e != nil {
+		return nil, "", e
+	}
+	s.Limits.Retries = 0
+	dir, e := os.MkdirTemp("", "stiletto-sample-*")
+	if e != nil {
+		return nil, "", e
+	}
+	defer os.RemoveAll(dir)
+	db, e := store.Open(ctx, filepath.Join(dir, "sample.sqlite"), s.Name)
+	if e != nil {
+		return nil, "", e
+	}
+	defer db.Close()
+	client, e := fetch.New(s.Contact, "", s.Limits.Timeout, s.Limits.Bytes)
+	if e != nil {
+		return nil, "", e
+	}
+	defer client.Close()
+	g := politeness.New(s, client.Fetch, db, "direct")
+	r := sdk.Request{Task: sdk.Task{URL: s.Seeds[0], Kind: "sample"}}
+	res, e := g.Fetch(ctx, r)
+	if e != nil {
+		return nil, "", e
+	}
+	if _, e = politeness.ValidatePublic(r, res); e != nil {
+		return nil, "", e
+	}
+	return res.Body, res.Header.Get("Content-Type"), nil
+}

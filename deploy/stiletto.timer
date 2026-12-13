@@ -1,0 +1,9 @@
+[Unit]
+Description=Resume the Stiletto crawl hourly
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+
+[Install]
+WantedBy=timers.target

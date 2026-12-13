@@ -1,0 +1,7 @@
+version: 1
+name: feed
+contact: operator@example.invalid
+feeds: [http://127.0.0.1:8080/news.xml]
+fields:
+  headline: {css: h1, required: true}
+  date: {css: time, attr: datetime, type: date, required: true}
