@@ -270,7 +270,7 @@ func (en *Engine) process(ctx context.Context, t sdk.Task) (store.Outcome, error
 		if extract.Directives(robots)["nofollow"] || extract.Directives(robots)["none"] {
 			return o, nil
 		}
-		links, e := extract.Sources(t.Kind, res.Body)
+		links, e := extract.Sources(t.Kind, t.URL, res.Body)
 		if e != nil {
 			return outcomeError(o, e), nil
 		}

@@ -209,7 +209,9 @@ func (s *DB) Start(ctx context.Context, hash string, seeds []sdk.Task, fresh boo
 		return fmt.Errorf("spec changed: start a new checkpoint or explicitly use --fresh")
 	}
 	if fresh {
-		if _, e = tx.ExecContext(ctx, "UPDATE hosts SET stop='' WHERE job=$1", s.job); e != nil {
+		// An explicit refresh can revisit a rate limit after the saved wait.
+		// Access denials and challenges are terminal for this checkpoint.
+		if _, e = tx.ExecContext(ctx, "UPDATE hosts SET stop='' WHERE job=$1 AND stop='rate-limit'", s.job); e != nil {
 			return e
 		}
 		tables := []string{"tasks"}

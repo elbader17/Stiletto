@@ -6,8 +6,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"stiletto/pkg/sdk"
 	"time"
+
+	"stiletto/internal/guard"
+	"stiletto/pkg/sdk"
 )
 
 // Client sends a single HTTP hop. The caller applies scope and robots rules to every redirect.
@@ -55,6 +57,10 @@ func (c *Client) Fetch(ctx context.Context, r sdk.Request) (sdk.Response, error)
 	}
 	defer res.Body.Close()
 	out := sdk.Response{Status: res.StatusCode, Header: res.Header.Clone()}
+	if _, challenged := guard.ChallengeHeader(out.Header); challenged {
+		out.Duration = time.Since(start)
+		return out, nil
+	}
 	out.Body, e = io.ReadAll(io.LimitReader(res.Body, c.maxBytes+1))
 	if e != nil {
 		return out, fmt.Errorf("%w: reading body: %w", sdk.ErrTransient, e)

@@ -129,15 +129,18 @@ func TestCrawlBoundariesResumeAndRefresh(t *testing.T) {
 	}
 }
 func TestTerminalBlocksAreDurableAndIsolated(t *testing.T) {
-	var blocked atomic.Int32
+	var blocked, traffic atomic.Int32
 	a := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		traffic.Add(1)
 		if r.URL.Path == "/robots.txt" {
 			http.NotFound(w, r)
 			return
 		}
 		blocked.Add(1)
-		w.Header().Set("cf-mitigated", "challenge")
-		w.WriteHeader(403)
+		w.Header().Set("X-Amzn-Waf-Action", "challenge")
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(http.StatusAccepted)
+		fmt.Fprint(w, "<h1>Challenge page</h1>")
 	}))
 	defer a.Close()
 	b := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -155,6 +158,19 @@ func TestTerminalBlocksAreDurableAndIsolated(t *testing.T) {
 	sum := run(t, context.Background(), s, db, Options{Fresh: true})
 	if sum.Status != "blocked" || sum.Written != 1 || sum.Counts["blocked"] != 2 || blocked.Load() != 1 {
 		t.Fatal(sum, blocked.Load())
+	}
+	for _, fresh := range []bool{false, true} {
+		sum = run(t, context.Background(), s, db, Options{Fresh: fresh})
+		if sum.Status != "blocked" || traffic.Load() != 2 {
+			t.Fatalf("fresh=%t contacted a blocked origin: %+v, requests=%d", fresh, sum, traffic.Load())
+		}
+	}
+	var coverage bytes.Buffer
+	if err := db.Coverage(context.Background(), &coverage); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(coverage.String(), "AWS WAF") || !strings.Contains(coverage.String(), "recommended_action") {
+		t.Fatal(coverage.String())
 	}
 }
 func TestCancelLeavesPendingTask(t *testing.T) {
@@ -311,5 +327,114 @@ func TestEgressBudgetAndProvenance(t *testing.T) {
 	db.Records(context.Background(), &b)
 	if !strings.Contains(b.String(), `"egress":"test-exit"`) {
 		t.Fatal(b.String())
+	}
+}
+
+func TestRobotsRevalidationBeforeDispatch(t *testing.T) {
+	var reads, pages atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/robots.txt" {
+			if r.URL.Path == "/c" {
+				t.Error("requested a newly disallowed page")
+			}
+			pages.Add(1)
+			w.Header().Set("Content-Type", "text/html")
+			fmt.Fprint(w, "<h1>Catalog</h1>")
+			return
+		}
+		switch reads.Add(1) {
+		case 1:
+			w.Header().Set("Cache-Control", "no-cache")
+			w.Header().Set("ETag", `"one"`)
+			fmt.Fprint(w, "User-agent: *\nAllow: /\n")
+		case 2:
+			if r.Header.Get("If-None-Match") != `"one"` {
+				t.Error("missing policy validator")
+			}
+			w.WriteHeader(http.StatusNotModified)
+		case 3:
+			if r.Header.Get("If-None-Match") != `"one"` {
+				t.Error("304 lost the previous policy validator")
+			}
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("ETag", `"two"`)
+			fmt.Fprint(w, "User-agent: *\nDisallow: /c\n")
+		case 4:
+			if r.Header.Get("If-None-Match") != "" {
+				t.Error("retained a no-store validator")
+			}
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
+	defer srv.Close()
+	s := spider(t, srv.URL+"/a", srv.URL+"/b", srv.URL+"/c", srv.URL+"/d")
+	s.Name = t.Name()
+	s.Limits.Retries = 0
+	got := run(t, context.Background(), s, state(t, s), Options{Fresh: true})
+	if got.Written != 2 || got.Counts["disallowed"] != 1 || got.Counts["retry"] != 1 || pages.Load() != 2 || reads.Load() != 4 {
+		t.Fatal(got, reads.Load(), pages.Load())
+	}
+}
+
+func TestPublishedFeedPagination(t *testing.T) {
+	var second, articles, forbidden atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/robots.txt":
+			fmt.Fprint(w, "User-agent: *\nDisallow: /off-limits\n")
+		case "/news":
+			w.Header().Set("Content-Type", "application/atom+xml")
+			fmt.Fprint(w, `<feed xmlns="http://www.w3.org/2005/Atom" xml:base="/catalog/"><link rel="next" href="page2"/><entry><link href="book"/></entry></feed>`)
+		case "/catalog/page2":
+			second.Add(1)
+			w.Header().Set("Content-Type", "application/rss+xml")
+			fmt.Fprint(w, `<rss xmlns:atom="http://www.w3.org/2005/Atom"><channel><atom:link rel="next" href="/news"/><item><link>/catalog/book</link></item><item><link>/off-limits</link></item></channel></rss>`)
+		case "/catalog/book":
+			articles.Add(1)
+			w.Header().Set("Content-Type", "text/html")
+			fmt.Fprint(w, "<h1>Book</h1>")
+		default:
+			forbidden.Add(1)
+		}
+	}))
+	defer srv.Close()
+	s := spider(t, srv.URL+"/news")
+	s.Name = t.Name()
+	s.Feeds, s.Seeds = s.Seeds, nil
+	s.Limits.Depth = 4
+	sum := run(t, context.Background(), s, state(t, s), Options{Fresh: true})
+	if sum.Written != 1 || sum.Counts["disallowed"] != 1 || second.Load() != 1 || articles.Load() != 1 || forbidden.Load() != 0 {
+		t.Fatal(sum, second.Load(), articles.Load(), forbidden.Load())
+	}
+}
+
+func TestUnusableRobotsResponseStopsPage(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		status        int
+		header, value string
+	}{
+		{"unexpected 304", http.StatusNotModified, "ETag", `"unknown"`},
+		{"JSON status page", http.StatusOK, "Content-Type", "application/json"},
+		{"cookie on missing policy", http.StatusNotFound, "Set-Cookie", "session=fixture"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var pages atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/robots.txt" {
+					pages.Add(1)
+					return
+				}
+				w.Header().Set(tt.header, tt.value)
+				w.WriteHeader(tt.status)
+			}))
+			defer srv.Close()
+			s := spider(t, srv.URL)
+			s.Name = strings.ReplaceAll(t.Name(), "/", "-")
+			sum := run(t, context.Background(), s, state(t, s), Options{Fresh: true})
+			if pages.Load() != 0 || sum.Counts["disallowed"] != 1 {
+				t.Fatal(sum, pages.Load())
+			}
+		})
 	}
 }

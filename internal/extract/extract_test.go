@@ -52,7 +52,7 @@ func TestDirectivesAndStructuredData(t *testing.T) {
 }
 func TestSources(t *testing.T) {
 	for _, tt := range []struct{ kind, xml, next string }{{"sitemap", "<sitemapindex><sitemap><loc>https://example.invalid/map</loc></sitemap></sitemapindex>", "sitemap"}, {"feed", `<feed><entry><link rel="self" href="no"/><link href="yes"/></entry></feed>`, "page"}, {"feed", `<rss><channel><item><link>yes</link></item></channel></rss>`, "page"}} {
-		links, e := Sources(tt.kind, []byte(tt.xml))
+		links, e := Sources(tt.kind, "https://example.invalid/", []byte(tt.xml))
 		if e != nil || len(links) != 1 || links[0].Kind != tt.next {
 			t.Fatal(links, e)
 		}

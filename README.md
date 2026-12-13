@@ -69,6 +69,8 @@ Each field takes a CSS selector, XPath, JSONPath, JSON-LD query, or regular expr
 
 A spider can start from `seeds`, `feeds`, or `sitemaps`. Their exact origins define the default scope. Use `scope` to restrict path prefixes per origin. The engine normalizes and deduplicates links and checks redirect destinations. YAML and TOML accept the same fields. The CLI validates relationships between fields and compiles selectors. Editors can use the [spider schema](schema/spider.json).
 
+When a publisher provides a paged feed, put its URL in `feeds`. Stiletto follows feed-level `rel="next"` links in Atom and `atom:link rel="next"` in an RSS channel. Relative links honor `xml:base`. Feed pages and entries share the spider's scope, depth limit, request budget, and robots checks. [Feed paging standard](https://www.rfc-editor.org/rfc/rfc5005.html#section-3)
+
 ## CLI commands
 
 | Command | Result |
@@ -107,6 +109,19 @@ Set `render: true` to use Chromium and `wait_for` to wait for a CSS selector. Th
 Set `screenshot: true` to archive a PNG of the public page. Use `stiletto screenshot SPEC --url URL` to export the screenshot and `stiletto raw SPEC --url URL` to export the original response.
 
 In anonymous mode, the engine withholds responses that negotiate cookies, indicate private content, or require authorization. It makes this decision before extraction and archiving. An explicit block stops the affected origin while other origins continue. The coverage report includes the observation time, evidence, and network route for each visited URL.
+
+Stiletto checks `robots.txt` before dispatch. During a run it uses the site's HTTP cache lifetime, with a one-hour default and a 24-hour ceiling. Once the rules expire, it sends any saved `ETag` or `Last-Modified` validator. A matching `304` reuses those rules. `no-cache` requires revalidation, and `no-store` requires a new fetch. Stiletto expects a successful policy response to be plain text. A server or network error during validation keeps the crawler from requesting the page. [Robots caching](https://www.rfc-editor.org/rfc/rfc9309.html#section-2.4) and [HTTP revalidation](https://www.rfc-editor.org/rfc/rfc9111.html#section-4.3)
+
+### When a site challenges the crawler
+
+Run `bin/stiletto coverage SPEC` to see the observed HTTP status, provider evidence, and recommended action. A challenge that appears in the rendered page also appears in coverage. Use `bin/stiletto audit SPEC` for the request history, including checks of `robots.txt` and the next allowed request time.
+
+| Observed signal | Stiletto behavior |
+| --- | --- |
+| Cloudflare challenge or AWS WAF challenge/CAPTCHA header | Closes the response before reading the interstitial body and stops the origin. AWS WAF can send a challenge with HTTP 202. [Cloudflare](https://developers.cloudflare.com/cloudflare-challenges/challenge-types/challenge-pages/detect-response/) and [AWS WAF](https://docs.aws.amazon.com/waf/latest/developerguide/waf-captcha-and-challenge-actions.html) |
+| Explicit denial or confirmed challenge | Preserves the stop across resume and `--fresh` for the same spider and checkpoint. Contact the publisher for an approved feed, API, or access agreement. |
+| HTTP 429 without a challenge | Stops the origin for the run. An explicit refresh retains its saved wait, including `Retry-After`. Review the site's quota before rescheduling. [HTTP Retry-After](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.3) |
+| Suspected verification page | Quarantines the origin for at least five minutes and records the evidence for review. |
 
 For a JSON API that your organization licenses or that serves your own account, declare the exact endpoint as a seed and configure its authorization. The engine reads the token from the environment, marks extracted records as `OperatorEntitled`, and discards the response body after extraction.
 

@@ -46,3 +46,28 @@ func TestBudget(t *testing.T) {
 		t.Fatal(b)
 	}
 }
+
+func TestExplicitChallengeHeaders(t *testing.T) {
+	for _, tt := range []struct {
+		action    string
+		status    int
+		challenge bool
+	}{
+		{"challenge", 202, true}, {"captcha", 405, true}, {" CAPTCHA ", 200, true},
+		{"allow", 200, false}, {"", 202, false},
+	} {
+		h := http.Header{}
+		h.Set("X-Amzn-Waf-Action", tt.action)
+		h.Set("Cf-Ray", "edge")
+		s := Detect(tt.status, h, nil)
+		if (s.Kind == "challenge") != tt.challenge || tt.challenge && (s.Vendor != "AWS WAF" || s.Tier != 1) {
+			t.Errorf("%+v: %+v", tt, s)
+		}
+	}
+	h := http.Header{}
+	h.Set("Cf-Ray", "edge")
+	h.Set("X-Px-Blocking", "1")
+	if s := Detect(200, h, []byte("px-captcha")); s.Kind != "challenge" || s.Vendor != "HUMAN" {
+		t.Errorf("CDN header hid the challenge: %+v", s)
+	}
+}

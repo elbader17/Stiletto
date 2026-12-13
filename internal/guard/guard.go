@@ -37,7 +37,27 @@ var signatures = []signature{
 	{"Fastly", []string{"X-Served-By"}, nil, []string{"client challenge"}},
 }
 
+// ChallengeHeader recognizes provider-declared interstitials even on successful
+// HTTP responses. The transport can close these responses before reading a body.
+func ChallengeHeader(h http.Header) (Signal, bool) {
+	for _, value := range h.Values("Cf-Mitigated") {
+		if strings.EqualFold(strings.TrimSpace(value), "challenge") {
+			return Signal{1, "Cloudflare", "challenge", []string{"Cf-Mitigated: challenge"}, 1}, true
+		}
+	}
+	for _, value := range h.Values("X-Amzn-Waf-Action") {
+		action := strings.ToLower(strings.TrimSpace(value))
+		if action == "challenge" || action == "captcha" {
+			return Signal{1, "AWS WAF", "challenge", []string{"X-Amzn-Waf-Action: " + action}, 1}, true
+		}
+	}
+	return Signal{}, false
+}
+
 func Detect(status int, h http.Header, body []byte) Signal {
+	if s, ok := ChallengeHeader(h); ok {
+		return s
+	}
 	if len(body) > 64<<10 {
 		body = body[:64<<10]
 	}
@@ -64,13 +84,9 @@ func Detect(status int, h http.Header, body []byte) Signal {
 				return Signal{1, sig.vendor, "challenge", append(evidence, marker), 0.99}
 			}
 		}
-		if sig.vendor == "Cloudflare" && strings.EqualFold(h.Get("Cf-Mitigated"), "challenge") {
-			return Signal{1, sig.vendor, "challenge", []string{"Cf-Mitigated"}, 1}
-		}
-		if len(evidence) > 0 {
+		if len(evidence) > 0 && signal.Vendor == "" {
 			signal.Vendor = sig.vendor
 			signal.Evidence = evidence
-			break
 		}
 	}
 	if deny {

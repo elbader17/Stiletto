@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
@@ -25,10 +26,12 @@ type Ledger interface {
 	Audit(context.Context, string, string, any) error
 }
 type host struct {
-	mu        sync.Mutex
-	group     *robotstxt.Group
-	expires   time.Time
-	policyErr error
+	mu            sync.Mutex
+	group         *robotstxt.Group
+	expires       time.Time
+	policyErr     error
+	policyURL     string
+	policyHeaders http.Header
 }
 type Gateway struct {
 	s         spec.Spec
@@ -207,63 +210,6 @@ func (g *Gateway) InspectRendered(ctx context.Context, raw string, res sdk.Respo
 	return sdk.ErrSoftBlocked
 }
 
-func (g *Gateway) robots(ctx context.Context, h *host, origin string) error {
-	if time.Now().Before(h.expires) {
-		return h.policyErr
-	}
-	h.group = nil
-	h.policyErr = nil
-	raw := origin + "/robots.txt"
-	for hops := 0; hops <= 5; hops++ {
-		res, e := g.request(ctx, h, origin, sdk.Request{Task: sdk.Task{URL: raw, Kind: "robots"}})
-		if e != nil {
-			return e
-		}
-		if res.Status == 404 || res.Status == 410 {
-			h.expires = time.Now().Add(time.Hour)
-			return nil
-		}
-		decision := datascope.Classify(res.Status, nil, res.Header, res.Body)
-		if decision.Class == "SessionScoped" || decision.Class == "EntitlementGated" {
-			h.policyErr = sdk.ErrRobotsDisallowed
-			break
-		}
-		if Redirect(res.Status) {
-			u, e := frontier.Normalize(raw, res.Header.Get("Location"))
-			if e != nil || frontier.Origin(u) != origin {
-				h.policyErr = sdk.ErrRobotsDisallowed
-				break
-			}
-			raw = u
-			continue
-		}
-		if res.Status != 200 || decision.Class != "Public" || strings.Contains(strings.ToLower(res.Header.Get("Content-Type")), "html") {
-			h.policyErr = sdk.ErrRobotsDisallowed
-			break
-		}
-		data, e := robotstxt.FromBytes(res.Body)
-		if e != nil {
-			h.policyErr = sdk.ErrRobotsDisallowed
-			break
-		}
-		h.group = data.FindGroup("Stiletto")
-		if h.group.CrawlDelay > 0 {
-			stop, b, e := g.ledger.Host(ctx, origin)
-			if e != nil {
-				return e
-			}
-			b.Park(time.Now().Add(h.group.CrawlDelay))
-			if e = g.ledger.SetHost(ctx, origin, stop, b); e != nil {
-				return e
-			}
-		}
-		h.expires = time.Now().Add(time.Hour)
-		return nil
-	}
-	h.expires = time.Now().Add(time.Hour)
-	h.policyErr = sdk.ErrRobotsDisallowed
-	return h.policyErr
-}
 func Redirect(status int) bool {
 	return status == 301 || status == 302 || status == 303 || status == 307 || status == 308
 }
