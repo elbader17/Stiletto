@@ -1,5 +1,9 @@
 # Stiletto
 
+<p align="center">
+  <img src="./stiletto-logo.jpeg" alt="Stiletto logo" width="560">
+</p>
+
 Stiletto is a Go framework for extracting data from web pages and APIs with declarative spiders. The CLI follows links within the spider's scope and enforces each origin's crawl rules. It commits records, newly discovered URLs, and crawl progress in one transaction. Each record includes its source URL, spider name, access classification, network route, and content hash.
 
 ## Run the local example
