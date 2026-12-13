@@ -1,5 +1,7 @@
 /bin/
+# Local scraping experiments and exported results
 /.stiletto/
+/exports/
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
