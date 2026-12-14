@@ -1,0 +1,11 @@
+version: 1
+name: cdn-catalog
+contact: operator@example.invalid
+cdn_sources:
+  - url: http://127.0.0.1:8080/publisher/catalog.csv
+    format: csv
+fields:
+  sku: {jsonpath: '$.sku', required: true}
+  title: {jsonpath: '$.title', required: true}
+  price: {jsonpath: '$.price', type: number, required: true}
+key: [sku]

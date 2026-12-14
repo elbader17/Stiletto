@@ -58,3 +58,25 @@ func TestSources(t *testing.T) {
 		}
 	}
 }
+
+func TestCSVCatalog(t *testing.T) {
+	x, err := Compile(spec.Spec{Fields: map[string]spec.Field{"name": {JSONPath: "$.title", Required: true}, "price": {JSONPath: "$.price", Type: "number", Required: true}, "image_url": {JSONPath: "$.image", Type: "url"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const base = "https://cdn.example.invalid/publisher/catalog.csv"
+	data := []byte("\ufefftitle,price,image\r\n\"Harbor, Atlas\",18.5,atlas.jpg\r\nBook,3,\r\n")
+	r, err := x.Extract(base, data, "text/csv; charset=utf-8", "noarchive")
+	if err != nil || !r.NoArchive || len(r.Records) != 2 || r.Records[0].URL != base || r.Records[0].Fields["name"] != "Harbor, Atlas" || r.Records[0].Fields["price"] != 18.5 || r.Records[0].Fields["image_url"] != "https://cdn.example.invalid/publisher/atlas.jpg" || r.Records[1].Fields["image_url"] != nil {
+		t.Fatal(r, err)
+	}
+	for _, sample := range []string{"", "title,title\na,b\n", "title,\na,b\n", "title,price\nAtlas\n", "<html><h1>Unavailable</h1></html>"} {
+		if _, err := x.Extract(base, []byte(sample), "text/csv", ""); err == nil {
+			t.Fatalf("accepted invalid CSV %q", sample)
+		}
+	}
+	r, err = x.Extract(base, data, "text/csv", "noindex")
+	if err != nil || len(r.Records) != 0 || !r.NoArchive {
+		t.Fatal(r, err)
+	}
+}

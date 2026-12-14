@@ -111,7 +111,19 @@ func Main(ctx context.Context, args []string, input io.Reader, out, stderr io.Wr
 			return 1, e
 		}
 		u := firstURL(s)
-		result, e := x.Extract(u, b, media(args[2], b), "")
+		fixtureMedia := media(args[2], b)
+		for _, source := range s.CDNSources {
+			if source.URL == u {
+				switch source.Format {
+				case "csv":
+					fixtureMedia = "text/csv"
+				case "json":
+					fixtureMedia = "application/json"
+				}
+				break
+			}
+		}
+		result, e := x.Extract(u, b, fixtureMedia, "")
 		if e != nil {
 			return 1, e
 		}
@@ -244,9 +256,15 @@ func firstURL(s spec.Spec) string {
 			return group[0]
 		}
 	}
+	if len(s.CDNSources) > 0 {
+		return s.CDNSources[0].URL
+	}
 	return ""
 }
 func media(path string, b []byte) string {
+	if strings.EqualFold(filepath.Ext(path), ".csv") {
+		return "text/csv"
+	}
 	if strings.EqualFold(filepath.Ext(path), ".json") || json.Valid(b) {
 		return "application/json"
 	}

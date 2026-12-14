@@ -24,6 +24,11 @@
       "required": [
         "sitemaps"
       ]
+    },
+    {
+      "required": [
+        "cdn_sources"
+      ]
     }
   ],
   "not": {
@@ -69,6 +74,32 @@
         "type": "string",
         "format": "uri",
         "pattern": "^https?://"
+      }
+    },
+    "cdn_sources": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "url",
+          "format"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "pattern": "^https?://"
+          },
+          "format": {
+            "enum": [
+              "json",
+              "csv",
+              "feed"
+            ]
+          }
+        }
       }
     },
     "scope": {

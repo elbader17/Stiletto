@@ -34,3 +34,30 @@ delay = "2s"
 		t.Fatal(s, e)
 	}
 }
+
+func TestCDNSources(t *testing.T) {
+	const source = "https://cdn.example.invalid/public/catalog.csv"
+	base := strings.Replace(minimal, "seeds: [https://example.invalid/a]", "", 1)
+	s, err := Parse([]byte(base + "cdn_sources: [{url: " + source + "#part, format: csv}]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks := s.EntryPoints()
+	if len(tasks) != 1 || tasks[0].URL != source || tasks[0].Kind != "cdn-csv" {
+		t.Fatal(tasks)
+	}
+	if !s.Allowed().Allows(source) || s.Allowed().Allows("https://cdn.example.invalid/neighbor/catalog.csv") {
+		t.Fatal(s.Allowed())
+	}
+	for _, extra := range []string{
+		"cdn_sources: [{url: " + source + ", format: html}]",
+		"cdn_sources: [{url: " + source + "}]",
+		"cdn_sources: [{url: file:///catalog.csv, format: csv}]",
+		"seeds: [" + source + "]\ncdn_sources: [{url: " + source + ", format: csv}]",
+		"scope: {'https://cdn.example.invalid': [/other]}\ncdn_sources: [{url: " + source + ", format: csv}]",
+	} {
+		if _, err := Parse([]byte(base + extra)); err == nil {
+			t.Fatalf("accepted %s", extra)
+		}
+	}
+}

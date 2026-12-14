@@ -51,7 +51,7 @@ func Classify(status int, request, h http.Header, body []byte) Decision {
 	}
 	ct, _, _ := mime.ParseMediaType(h.Get("Content-Type"))
 	switch {
-	case ct == "text/html", ct == "text/plain", ct == "text/xml", ct == "text/css", ct == "text/javascript", ct == "application/javascript", ct == "application/json", ct == "application/xml", strings.HasSuffix(ct, "+xml"), strings.HasSuffix(ct, "+json"):
+	case ct == "text/html", ct == "text/plain", ct == "text/csv", ct == "text/xml", ct == "text/css", ct == "text/javascript", ct == "application/javascript", ct == "application/json", ct == "application/xml", strings.HasSuffix(ct, "+xml"), strings.HasSuffix(ct, "+json"):
 		return Decision{"Public", "anonymous success with recognized content type"}
 	}
 	return Decision{"Unknown", "unrecognized content type"}

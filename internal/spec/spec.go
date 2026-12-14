@@ -16,6 +16,7 @@ import (
 	"github.com/pelletier/go-toml/v2"
 	"gopkg.in/yaml.v3"
 	"stiletto/internal/frontier"
+	"stiletto/pkg/sdk"
 )
 
 type Spec struct {
@@ -29,6 +30,7 @@ type Spec struct {
 	Scope      map[string][]string   `yaml:"scope,omitempty" json:"scope,omitempty"`
 	Sitemaps   []string              `yaml:"sitemaps,omitempty" json:"sitemaps,omitempty"`
 	Feeds      []string              `yaml:"feeds,omitempty" json:"feeds,omitempty"`
+	CDNSources []CDNSource           `yaml:"cdn_sources,omitempty" json:"cdn_sources,omitempty"`
 	Follow     string                `yaml:"follow,omitempty" json:"follow,omitempty"`
 	Items      string                `yaml:"items,omitempty" json:"items,omitempty"`
 	JSONItems  string                `yaml:"json_items,omitempty" json:"json_items,omitempty"`
@@ -38,6 +40,10 @@ type Spec struct {
 	Render     bool                  `yaml:"render,omitempty" json:"render,omitempty"`
 	WaitFor    string                `yaml:"wait_for,omitempty" json:"wait_for,omitempty"`
 	Limits     Limits                `yaml:"limits,omitempty" json:"limits"`
+}
+type CDNSource struct {
+	URL    string `yaml:"url" json:"url"`
+	Format string `yaml:"format" json:"format"`
 }
 type Limits struct {
 	Workers int           `yaml:"workers" json:"workers"`
@@ -85,7 +91,7 @@ func Parse(data []byte) (Spec, error) {
 	if err := ValidateContact(s.Contact); err != nil {
 		return s, err
 	}
-	if len(s.Seeds)+len(s.Sitemaps)+len(s.Feeds) == 0 || len(s.Fields) == 0 {
+	if len(s.Seeds)+len(s.Sitemaps)+len(s.Feeds)+len(s.CDNSources) == 0 || len(s.Fields) == 0 {
 		return s, fmt.Errorf("entry points and fields required")
 	}
 	l := s.Limits
@@ -108,17 +114,39 @@ func Parse(data []byte) (Spec, error) {
 			}
 		}
 	}
+	normalize := func(raw string) (string, error) {
+		u, err := frontier.Normalize("", raw)
+		if err == nil && len(s.Scope) > 0 && !frontier.Scope(s.Scope).Allows(u) {
+			return "", fmt.Errorf("seed outside scope: %s", u)
+		}
+		return u, err
+	}
+	seen := make(map[string]bool)
 	for _, group := range [][]string{s.Seeds, s.Sitemaps, s.Feeds} {
 		for i, raw := range group {
-			u, e := frontier.Normalize("", raw)
+			u, e := normalize(raw)
 			if e != nil {
 				return s, e
 			}
 			group[i] = u
-			if len(s.Scope) > 0 && !frontier.Scope(s.Scope).Allows(u) {
-				return s, fmt.Errorf("seed outside scope: %s", u)
-			}
+			seen[u] = true
 		}
+	}
+	for i, source := range s.CDNSources {
+		switch source.Format {
+		case "json", "csv", "feed":
+		default:
+			return s, fmt.Errorf("cdn_sources[%d]: expected format json, csv, or feed", i)
+		}
+		u, err := normalize(source.URL)
+		if err != nil {
+			return s, fmt.Errorf("cdn_sources[%d]: %w", i, err)
+		}
+		if seen[u] {
+			return s, fmt.Errorf("CDN source is already an entry point: %s", u)
+		}
+		s.CDNSources[i].URL = u
+		seen[u] = true
 	}
 	return s, s.validateAccess()
 }
@@ -153,7 +181,32 @@ func (s Spec) Allowed() frontier.Scope {
 			m[frontier.Origin(u)] = []string{"/"}
 		}
 	}
+	for _, source := range s.CDNSources {
+		// Restrict shared CDN hosts to the publisher directories in the spec.
+		u, err := url.Parse(source.URL)
+		if err == nil {
+			directory, _ := path.Split(u.Path)
+			origin := frontier.Origin(source.URL)
+			m[origin] = append(m[origin], directory)
+		}
+	}
 	return m
+}
+
+func (s Spec) EntryPoints() []sdk.Task {
+	var tasks []sdk.Task
+	for _, group := range []struct {
+		kind string
+		urls []string
+	}{{"sitemap", s.Sitemaps}, {"feed", s.Feeds}, {"page", s.Seeds}} {
+		for _, u := range group.urls {
+			tasks = append(tasks, sdk.Task{URL: u, Kind: group.kind})
+		}
+	}
+	for _, source := range s.CDNSources {
+		tasks = append(tasks, sdk.Task{URL: source.URL, Kind: "cdn-" + source.Format})
+	}
+	return tasks
 }
 func (s Spec) Hash() string { b, _ := json.Marshal(s); return fmt.Sprintf("%x", sha256.Sum256(b)) }
 func (s Spec) Names() []string {

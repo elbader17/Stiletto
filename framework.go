@@ -13,6 +13,7 @@ import (
 )
 
 type Spider = spec.Spec
+type CDNSource = spec.CDNSource
 type Field = spec.Field
 type Limits = spec.Limits
 type RunOptions = core.Options

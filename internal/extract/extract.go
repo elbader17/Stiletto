@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"mime"
 	"regexp"
 	"strconv"
 	"strings"
@@ -125,7 +126,11 @@ func (x *Extractor) Extract(raw string, body []byte, media, robots string) (Resu
 	var selections []*goquery.Selection
 	var err error
 	base := raw
-	if strings.Contains(media, "json") {
+	ct, _, _ := mime.ParseMediaType(media)
+	if ct == "text/csv" {
+		return x.extractCSV(raw, body, robots)
+	}
+	if ct == "application/json" || strings.HasSuffix(ct, "+json") {
 		var root any
 		dec := json.NewDecoder(bytes.NewReader(body))
 		dec.UseNumber()
@@ -184,40 +189,47 @@ func (x *Extractor) Extract(raw string, body []byte, media, robots string) (Resu
 		} else {
 			row = rows[i]
 		}
-		fields := map[string]any{}
-		for _, f := range x.fields {
-			v := f.read(sel, row, body)
-			if v == nil || strings.TrimSpace(fmt.Sprint(v)) == "" {
-				if f.def.Required {
-					return result, fmt.Errorf("row %d: missing field %s", i+1, f.name)
-				}
-				continue
-			}
-			v, err = convert(f.def.Type, v, base)
-			if err != nil {
-				return result, fmt.Errorf("row %d field %s: %w", i+1, f.name, err)
-			}
-			fields[f.name] = v
+		if err := x.appendRecord(&result, raw, base, i, sel, row, body); err != nil {
+			return result, err
 		}
-		if len(fields) == 0 {
-			continue
-		}
-		var parts []any
-		if len(x.s.Key) == 0 {
-			parts = []any{raw, i}
-		} else {
-			for _, k := range x.s.Key {
-				v, ok := fields[k]
-				if !ok {
-					return result, fmt.Errorf("missing record key %s", k)
-				}
-				parts = append(parts, v)
-			}
-		}
-		b, _ := json.Marshal(parts)
-		result.Records = append(result.Records, sdk.Record{Key: fmt.Sprintf("%x", sha256.Sum256(b)), URL: raw, Fields: fields, Spider: x.s.Name, Scope: "Public"})
 	}
 	return result, nil
+}
+
+func (x *Extractor) appendRecord(result *Result, raw, base string, i int, sel *goquery.Selection, row any, body []byte) error {
+	fields := map[string]any{}
+	for _, f := range x.fields {
+		v := f.read(sel, row, body)
+		if v == nil || strings.TrimSpace(fmt.Sprint(v)) == "" {
+			if f.def.Required {
+				return fmt.Errorf("row %d: missing field %s", i+1, f.name)
+			}
+			continue
+		}
+		v, err := convert(f.def.Type, v, base)
+		if err != nil {
+			return fmt.Errorf("row %d field %s: %w", i+1, f.name, err)
+		}
+		fields[f.name] = v
+	}
+	if len(fields) == 0 {
+		return nil
+	}
+	var parts []any
+	if len(x.s.Key) == 0 {
+		parts = []any{raw, i}
+	} else {
+		for _, k := range x.s.Key {
+			v, ok := fields[k]
+			if !ok {
+				return fmt.Errorf("missing record key %s", k)
+			}
+			parts = append(parts, v)
+		}
+	}
+	b, _ := json.Marshal(parts)
+	result.Records = append(result.Records, sdk.Record{Key: fmt.Sprintf("%x", sha256.Sum256(b)), URL: raw, Fields: fields, Spider: x.s.Name, Scope: "Public"})
+	return nil
 }
 func MetaRobots(doc *goquery.Document) string {
 	var robots string

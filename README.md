@@ -71,6 +71,38 @@ A spider can start from `seeds`, `feeds`, or `sitemaps`. Their exact origins def
 
 When a publisher provides a paged feed, put its URL in `feeds`. Stiletto follows feed-level `rel="next"` links in Atom and `atom:link rel="next"` in an RSS channel. Relative links honor `xml:base`. Feed pages and entries share the spider's scope, depth limit, request budget, and robots checks. [Feed paging standard](https://www.rfc-editor.org/rfc/rfc5005.html#section-3)
 
+### Read a catalog from a CDN
+
+Declare a publisher's CDN URL under `cdn_sources` to start directly from a data file. A CDN-only spider can run with the following specification.
+
+```yaml
+version: 1
+name: publisher-catalog
+contact: operator@example.invalid
+cdn_sources:
+  - url: https://cdn.example.org/publisher/catalog.csv
+    format: csv
+fields:
+  sku: {jsonpath: '$.sku', required: true}
+  price: {jsonpath: '$.price', type: number}
+  image_url: {jsonpath: '$.image', type: url}
+key: [sku]
+```
+
+| Format | Published content | How Stiletto reads it |
+| --- | --- | --- |
+| `csv` | UTF-8 `text/csv` with a header | Each row is an object keyed by column name. JSONPath selects fields, and relative image URLs resolve against the file URL. |
+| `json` | `application/json` or a `+json` media type | Use `json_items` to select records in an array, then JSONPath for each field. |
+| `feed` | RSS or Atom served as XML | Follows published entries and feed pagination. Field selectors apply to the linked articles. |
+
+By default, a CDN-only origin is scoped to the directories containing its declared sources. For a feed linking to articles on another host, list both the CDN directory and the publisher's article path under `scope`. Each origin has its own robots checks, limits, and persistent challenge handling. Source URLs appear in the records, and `audit` identifies requests to CDN sources by format.
+
+With the local example server running, this command downloads the sample catalog and generates a CSV and its HTML viewer. [Runnable spider](examples/cdn-catalog.yaml)
+
+```sh
+bin/stiletto run examples/cdn-catalog.yaml --output exports/catalog.csv
+```
+
 ## CLI commands
 
 | Command | Result |

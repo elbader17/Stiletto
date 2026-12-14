@@ -438,3 +438,90 @@ func TestUnusableRobotsResponseStopsPage(t *testing.T) {
 		})
 	}
 }
+
+func TestCDNSourceTypesAndScope(t *testing.T) {
+	var unexpected atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/robots.txt":
+			fmt.Fprint(w, "User-agent: *\nDisallow: /pub/hidden")
+		case "/pub/catalog":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"title":"Published JSON"}`)
+		case "/pub/csv":
+			w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+			fmt.Fprint(w, "title\nPublished CSV\n")
+		case "/pub/feed":
+			w.Header().Set("Content-Type", "application/atom+xml")
+			fmt.Fprint(w, `<feed><link rel="next" href="next"/><entry><link href="article"/></entry><entry><link href="hidden"/></entry><entry><link href="/neighbor/other"/></entry></feed>`)
+		case "/pub/next", "/pub/html":
+			w.Header().Set("Content-Type", "text/html")
+			fmt.Fprint(w, "<h1>Unexpected HTML</h1>")
+		case "/pub/article":
+			w.Header().Set("Content-Type", "text/html")
+			fmt.Fprint(w, "<h1>Published article</h1>")
+		case "/pub/private":
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "private")
+			fmt.Fprint(w, `{"title":"Private data"}`)
+		default:
+			unexpected.Add(1)
+		}
+	}))
+	defer srv.Close()
+	s := spider(t, srv.URL)
+	s.Name = t.Name()
+	s.Seeds = nil
+	s.CDNSources = []spec.CDNSource{
+		{URL: srv.URL + "/pub/catalog", Format: "json"}, {URL: srv.URL + "/pub/csv", Format: "csv"},
+		{URL: srv.URL + "/pub/feed", Format: "feed"}, {URL: srv.URL + "/pub/html", Format: "json"},
+		{URL: srv.URL + "/pub/private", Format: "json"},
+	}
+	s.Fields = map[string]spec.Field{"title": {JSONPath: "$.title"}, "headline": {CSS: "h1"}}
+	ctx := context.Background()
+	db := state(t, s)
+	sum := run(t, ctx, s, db, Options{Fresh: true})
+	if sum.Written != 3 || sum.Counts["disallowed"] != 1 || sum.Counts["failed"] != 2 || sum.Counts["held"] != 1 || unexpected.Load() != 0 {
+		t.Fatal(sum, unexpected.Load())
+	}
+	var records bytes.Buffer
+	if err := db.Records(ctx, &records); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []string{"Published JSON", "Published CSV", "Published article", srv.URL + "/pub/csv"} {
+		if !strings.Contains(records.String(), v) {
+			t.Fatal(records.String())
+		}
+	}
+	if sum = run(t, ctx, s, db, Options{}); sum.Processed != 0 {
+		t.Fatal(sum)
+	}
+}
+
+func TestCDNChallengeStopsOrigin(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.URL.Path == "/robots.txt" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.URL.Path != "/a" {
+			t.Errorf("unexpected CDN request %s", r.URL.Path)
+		}
+		w.Header().Set("Cf-Mitigated", "challenge")
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer srv.Close()
+	s := spider(t, srv.URL)
+	s.Seeds = nil
+	s.Name = t.Name()
+	s.CDNSources = []spec.CDNSource{{URL: srv.URL + "/a", Format: "json"}, {URL: srv.URL + "/b", Format: "json"}}
+	db := state(t, s)
+	for _, fresh := range []bool{true, false, true} {
+		sum := run(t, context.Background(), s, db, Options{Fresh: fresh})
+		if sum.Status != "blocked" || sum.Written != 0 || requests.Load() != 2 {
+			t.Fatal(sum, requests.Load())
+		}
+	}
+}

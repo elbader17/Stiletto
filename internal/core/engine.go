@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"strings"
 	"sync"
@@ -88,16 +89,7 @@ func Run(ctx context.Context, s spec.Spec, db *store.DB, opts Options) (Summary,
 			return sum, fmt.Errorf("missing API token environment variable %s", decl.BearerEnv)
 		}
 	}
-	var seeds []sdk.Task
-	for _, group := range []struct {
-		kind string
-		urls []string
-	}{{"sitemap", s.Sitemaps}, {"feed", s.Feeds}, {"page", s.Seeds}} {
-		for _, u := range group.urls {
-			seeds = append(seeds, sdk.Task{URL: u, Kind: group.kind})
-		}
-	}
-	if e = db.Start(ctx, sum.SpecHash, seeds, opts.Fresh); e != nil {
+	if e = db.Start(ctx, sum.SpecHash, s.EntryPoints(), opts.Fresh); e != nil {
 		return sum, e
 	}
 	limit := s.Limits.Pages
@@ -263,23 +255,33 @@ func (en *Engine) process(ctx context.Context, t sdk.Task) (store.Outcome, error
 		return outcomeError(o, e), nil
 	}
 	media := strings.ToLower(res.Header.Get("Content-Type"))
+	ct, _, _ := mime.ParseMediaType(media)
+	kind, cdn := strings.CutPrefix(t.Kind, "cdn-")
+	if cdn && !matchesCDNFormat(kind, ct) {
+		return outcomeError(o, fmt.Errorf("CDN source expects %s, received %q", kind, ct)), nil
+	}
 	robots := strings.Join(res.Header.Values("X-Robots-Tag"), ",")
 	o.Status = "done"
 	o.Detail = d
-	if t.Kind == "sitemap" || t.Kind == "feed" {
+	if kind == "sitemap" || kind == "feed" {
 		if extract.Directives(robots)["nofollow"] || extract.Directives(robots)["none"] {
 			return o, nil
 		}
-		links, e := extract.Sources(t.Kind, t.URL, res.Body)
+		links, e := extract.Sources(kind, t.URL, res.Body)
 		if e != nil {
 			return outcomeError(o, e), nil
+		}
+		for i := range links {
+			if links[i].Kind == "feed" {
+				links[i].Kind = t.Kind
+			}
 		}
 		o.Links = en.children(t, links)
 		return o, nil
 	}
 	var screenshot []byte
 	rawBody := res.Body
-	if strings.Contains(media, "html") {
+	if ct == "text/html" || ct == "application/xhtml+xml" {
 		reader, e := charset.NewReader(bytes.NewReader(res.Body), media)
 		if e != nil {
 			return outcomeError(o, e), nil
@@ -334,6 +336,9 @@ func (en *Engine) process(ctx context.Context, t sdk.Task) (store.Outcome, error
 	_, extractSpan := en.tracer.Start(ctx, "extract")
 	result, e := en.x.Extract(t.URL, res.Body, media, robots)
 	extractSpan.End()
+	if e != nil && cdn {
+		return outcomeError(o, e), nil
+	}
 	hash := store.Hash(res.Body)
 	contentDirectives := extract.Directives(robots)
 	if !entitled && !contentDirectives["none"] && !contentDirectives["noindex"] && !contentDirectives["noarchive"] && !result.NoArchive && !strings.Contains(strings.ToLower(res.Header.Get("Cache-Control")), "no-store") {
@@ -357,6 +362,17 @@ func (en *Engine) process(ctx context.Context, t sdk.Task) (store.Outcome, error
 	}
 	o.Links = en.children(t, links)
 	return o, nil
+}
+func matchesCDNFormat(format, media string) bool {
+	switch format {
+	case "json":
+		return media == "application/json" || strings.HasSuffix(media, "+json")
+	case "csv":
+		return media == "text/csv"
+	case "feed":
+		return media == "application/xml" || media == "text/xml" || media == "application/rss+xml" || media == "application/atom+xml" || media == "application/rdf+xml"
+	}
+	return false
 }
 func (en *Engine) children(t sdk.Task, links []sdk.Task) []sdk.Task {
 	if t.Depth >= en.s.Limits.Depth {
