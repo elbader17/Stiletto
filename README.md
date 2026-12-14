@@ -6,6 +6,8 @@
 
 Stiletto is a Go framework for extracting data from web pages and APIs with declarative spiders. The CLI follows links within the spider's scope and enforces each origin's crawl rules. It commits records, newly discovered URLs, and crawl progress in one transaction. Each record includes its source URL, spider name, access classification, network route, and content hash.
 
+For worked examples of how to read a catalog from a CDN, select records from HTML or JSON, follow a feed, and match product photos to exact models, see the [guide to scraping techniques](docs/scraping-techniques.md).
+
 ## Run the local example
 
 Build on Linux with Go 1.23 or later. Python 3 serves the example site. Spiders that render JavaScript also need Chromium.
