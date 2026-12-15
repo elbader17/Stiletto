@@ -81,3 +81,38 @@ td.missing { color:#8493a4 }
   td,th button { padding-inline:10px }
   .pages { gap:7px }
 }
+
+[hidden] { display:none!important }
+#views { display:flex; gap:clamp(12px,3vw,42px); border-bottom:1px solid var(--rule); overflow-x:auto }
+#views button { padding:17px 0 14px; cursor:pointer; border:0; background:none; font-size:14px; color:var(--muted); border-bottom:3px solid transparent }
+#views button:hover { color:var(--silver) }
+#views button[aria-pressed=true] { color:var(--cyan); border-color:currentColor }
+#views button:focus-visible { outline-offset:-2px }
+#insights { padding-bottom:44px }
+#insights th { padding:12px 15px }
+#insights h2 { margin:26px 0 15px }
+#insights dl { display:flex; flex-wrap:wrap; margin:0; padding:27px 0; gap:25px 6vw; border-bottom:1px solid var(--rule) }
+#insights dt, #gallery p { color:var(--muted); font-size:14px }
+#insights dd { font-size:30px; margin:7px 0 0; font-variant-numeric:tabular-nums }
+.warning { color:#ffc582; padding-top:10px }
+.coverage { display:grid; grid-template-columns:minmax(92px,22%) 1fr 58px; align-items:center; gap:16px; max-width:860px; font-size:14px; padding:11px 0; overflow-wrap:anywhere }
+.coverage span:last-child { text-align:right; font-variant-numeric:tabular-nums }
+progress { width:100%; height:9px; accent-color:var(--cyan); border:none; background:var(--rule) }
+progress::-webkit-progress-bar { background:var(--rule) }
+progress::-webkit-progress-value { background:var(--cyan) }
+#gallery { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(230px,100%),1fr)); gap:24px }
+#gallery article { min-width:0; overflow-wrap:anywhere }
+#gallery h3 { margin:12px 0 5px; font-size:16px }
+#gallery .thumb:first-of-type { width:100%; aspect-ratio:4/3; height:auto; background:#fff; border:none }
+#gallery .thumb:first-of-type img { width:100%; height:100%; object-fit:contain }
+@media(max-width:480px){
+  #views { gap:0; justify-content:space-between }
+  #views button { font-size:12px }
+  #insights dl>div { width:45% }
+}
+
+#filter { margin-left:auto; border:1px solid var(--rule); color:var(--silver); background:var(--panel); font:inherit; font-size:14px; padding:0 10px; height:40px; border-radius:5px }
+@media(max-width:650px){
+  .tools { flex-wrap:wrap }
+  .search { width:100% }
+}

@@ -15,6 +15,9 @@ import (
 type Spider = spec.Spec
 type CDNSource = spec.CDNSource
 type Field = spec.Field
+type Quality = spec.Quality
+type Assets = spec.Assets
+type Images = spec.Images
 type Limits = spec.Limits
 type RunOptions = core.Options
 type RunSummary = core.Summary

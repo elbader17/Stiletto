@@ -27,6 +27,13 @@ type Records func(func(sdk.Record) error) error
 // Export stages both files from one snapshot. Rendering reads the staged CSV
 // so quoting, missing values and column order are identical in both outputs.
 func Export(ctx context.Context, path string, fields []string, visit Records, assets fs.FS) error {
+	return ExportReport(ctx, path, fields, visit, assets, nil, nil)
+}
+
+// Sidecars are staged and rolled back together with the CSV and viewer.
+type Sidecars map[string]func(io.Writer) error
+
+func ExportReport(ctx context.Context, path string, fields []string, visit Records, assets fs.FS, report any, extra Sidecars) error {
 	if !IsCSV(path) {
 		return fmt.Errorf("CSV output needs a .csv filename")
 	}
@@ -44,34 +51,46 @@ func Export(ctx context.Context, path string, fields []string, visit Records, as
 		return err
 	}
 	htmlFile := filepath.Join(tmp, "viewer.html")
-	if err = generate(ctx, csvFile, filepath.Base(path), htmlFile, assets); err != nil {
+	if err = generate(ctx, csvFile, filepath.Base(path), htmlFile, assets, report); err != nil {
 		return err
 	}
+	staged := []string{csvFile, htmlFile}
+	paths := []string{path, HTMLPath(path)}
+	for dst, write := range extra {
+		f := filepath.Join(tmp, fmt.Sprintf("extra-%d", len(paths)))
+		if err = writeFile(f, write); err != nil {
+			return err
+		}
+		staged = append(staged, f)
+		paths = append(paths, dst)
+	}
 	return withDirLock(dir, func() error {
+		backups := make([]string, len(paths))
+		for i, dst := range paths {
+			if err := regularOrMissing(dst); err != nil {
+				return err
+			}
+			backup := filepath.Join(tmp, fmt.Sprintf("previous-%d", i))
+			if err := os.Link(dst, backup); err == nil {
+				backups[i] = backup
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		htmlPath := HTMLPath(path)
-		if err := regularOrMissing(htmlPath); err != nil {
-			return err
-		}
-		if err := regularOrMissing(path); err != nil {
-			return err
-		}
-		backup := filepath.Join(tmp, "previous.csv")
-		err := os.Link(path, backup)
-		existed := err == nil
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-		if err = os.Rename(csvFile, path); err != nil {
-			return err
-		}
-		if err = os.Rename(htmlFile, htmlPath); err != nil {
-			if existed {
-				return errors.Join(err, os.Rename(backup, path))
+		for i, dst := range paths {
+			if err := os.Rename(staged[i], dst); err != nil {
+				for j := i - 1; j >= 0; j-- {
+					if backups[j] != "" {
+						err = errors.Join(err, os.Rename(backups[j], paths[j]))
+					} else {
+						err = errors.Join(err, os.Remove(paths[j]))
+					}
+				}
+				return err
 			}
-			return errors.Join(err, os.Remove(path))
 		}
 		return nil
 	})
@@ -94,7 +113,7 @@ func View(ctx context.Context, path string, assets fs.FS) error {
 		}
 		defer os.RemoveAll(tmp)
 		staged := filepath.Join(tmp, "viewer.html")
-		if err = generate(ctx, path, filepath.Base(path), staged, assets); err != nil {
+		if err = generate(ctx, path, filepath.Base(path), staged, assets, nil); err != nil {
 			return err
 		}
 		return os.Rename(staged, dest)

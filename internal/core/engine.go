@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -23,6 +24,7 @@ import (
 	"stiletto/internal/frontier"
 	"stiletto/internal/guard"
 	"stiletto/internal/observe"
+	"stiletto/internal/photo"
 	"stiletto/internal/politeness"
 	"stiletto/internal/render"
 	"stiletto/internal/spec"
@@ -39,13 +41,16 @@ type Options struct {
 	Detectors  []guard.Detector
 }
 type Summary struct {
-	Spider    string         `json:"spider"`
-	SpecHash  string         `json:"spec_hash"`
-	Processed int            `json:"pages_processed"`
-	Written   int            `json:"records_written"`
-	Changed   int            `json:"changed"`
-	Counts    map[string]int `json:"checkpoint"`
-	Status    string         `json:"status"`
+	RobotsIssues []sdk.RobotsIssue    `json:"robots_issues,omitempty"`
+	Images       *photo.Stats         `json:"images,omitempty"`
+	Quality      *store.QualityReport `json:"quality,omitempty"`
+	Spider       string               `json:"spider"`
+	SpecHash     string               `json:"spec_hash"`
+	Processed    int                  `json:"pages_processed"`
+	Written      int                  `json:"records_written"`
+	Changed      int                  `json:"changed"`
+	Counts       map[string]int       `json:"checkpoint"`
+	Status       string               `json:"status"`
 }
 type Engine struct {
 	tracer  trace.Tracer
@@ -89,6 +94,10 @@ func Run(ctx context.Context, s spec.Spec, db *store.DB, opts Options) (Summary,
 			return sum, fmt.Errorf("missing API token environment variable %s", decl.BearerEnv)
 		}
 	}
+	db.Configure(s)
+	if db.Shared() && photo.Enabled(s) {
+		return sum, fmt.Errorf("image collection needs an exclusive runner")
+	}
 	if e = db.Start(ctx, sum.SpecHash, s.EntryPoints(), opts.Fresh); e != nil {
 		return sum, e
 	}
@@ -106,12 +115,34 @@ func Run(ctx context.Context, s spec.Spec, db *store.DB, opts Options) (Summary,
 	switch {
 	case sum.Counts["blocked"] > 0:
 		sum.Status = "blocked"
-	case sum.Counts["retry"]+sum.Counts["pending"]+sum.Counts["failed"]+sum.Counts["quarantined"]+sum.Counts["held"] > 0:
+	case sum.Counts["withdrawn"]+sum.Counts["disallowed"]+sum.Counts["invalid"]+sum.Counts["retry"]+sum.Counts["pending"]+sum.Counts["failed"]+sum.Counts["quarantined"]+sum.Counts["held"] > 0:
 		sum.Status = "partial"
 	default:
 		sum.Status = "success"
 	}
-	return sum, nil
+	if sum.Counts["pending"] == 0 {
+		n, report, err := db.Finalize(ctx, sum.Status == "success")
+		if err != nil {
+			return sum, err
+		}
+		sum.Changed += n
+		sum.Quality = report
+		if report != nil && len(report.Issues) > 0 && sum.Status == "success" {
+			sum.Status = "partial"
+		}
+	}
+	if sum.Status == "success" && photo.Enabled(s) {
+		stats, err := photo.Collect(ctx, s, db, engine.gateway, opts.Fresh)
+		if err != nil {
+			return sum, err
+		}
+		sum.Images = &stats
+		if stats.Blocked {
+			sum.Status = "blocked"
+		}
+	}
+	sum.RobotsIssues, e = db.RobotsIssues(ctx)
+	return sum, e
 }
 
 // crawl grants one slot per origin. Only the coordinator extends the frontier.
@@ -164,7 +195,7 @@ func (en *Engine) crawl(parent context.Context, limit int, sum *Summary) error {
 				return r.err
 			}
 			writeCtx, span := en.tracer.Start(ctx, "checkpoint")
-			changes, err := en.db.Commit(writeCtx, r.o)
+			changes, err := en.db.Checkpoint(writeCtx, &r.o)
 			span.End()
 			if err != nil {
 				return err
@@ -345,9 +376,28 @@ func (en *Engine) process(ctx context.Context, t sdk.Task) (store.Outcome, error
 		o.Page = &store.Page{URL: t.URL, Media: media, Body: res.Body, Robots: robots, Etag: res.Header.Get("ETag"), Modified: res.Header.Get("Last-Modified"), Egress: en.routes.ID(t.URL), Hash: hash, Raw: rawBody, RawHash: priorRawHash, Screenshot: screenshot}
 	}
 	if e != nil {
-		return outcomeError(o, e), nil
+		o.Status = "invalid"
+		var policy *politeness.PolicyError
+		if errors.As(e, &policy) {
+			o.Policy = &policy.Issue
+		}
+		o.Detail = e.Error()
+		return o, nil
 	}
+	o.Listing = true
+	o.Withdraw = result.Withdrawn
+	if o.Withdraw {
+		o.Status = "withdrawn"
+	}
+	o.EmptyOK = result.EmptyOK
+	now := time.Now().UTC().Format(time.RFC3339Nano)
 	for i := range result.Records {
+		result.Records[i].NoImages = result.NoImages || entitled
+		for k, v := range result.Records[i].Provenance {
+			v.ObservedAt = now
+			result.Records[i].Provenance[k] = v
+		}
+		result.Records[i].Status = "verified"
 		result.Records[i].Scope = d.Class
 		result.Records[i].BodyHash = hash
 		result.Records[i].Egress = en.routes.ID(t.URL)
@@ -404,6 +454,12 @@ func outcomeError(o store.Outcome, e error) store.Outcome {
 		o.Status = "disallowed"
 	case errors.Is(e, sdk.ErrDataScope):
 		o.Status = "held"
+	}
+	limited := errors.Is(e, sdk.ErrRateLimited)
+	o.Withdraw = o.Status == "held" || o.Status == "disallowed" || o.Status == "blocked" && !limited
+	var policy *politeness.PolicyError
+	if errors.As(e, &policy) {
+		o.Policy = &policy.Issue
 	}
 	o.Detail = e.Error()
 	return o

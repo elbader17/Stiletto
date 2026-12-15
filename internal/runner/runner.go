@@ -10,6 +10,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"stiletto/internal/photo"
+	"strings"
 
 	"stiletto/internal/core"
 	"stiletto/internal/csvreport"
@@ -19,7 +21,7 @@ import (
 	"stiletto/pkg/sdk"
 )
 
-const Version = "0.1.0"
+const Version = "1.0.0"
 
 func State() string {
 	if v := os.Getenv("STILETTO_STATE"); v != "" {
@@ -63,7 +65,7 @@ func Execute(ctx context.Context, data []byte, args []string, out, stderr io.Wri
 		return 1, e
 	}
 	if *output != "" {
-		if e = CheckOutput(*output, *state, protected...); e != nil {
+		if e = CheckPaths(s, *output, *state, protected...); e != nil {
 			return 1, e
 		}
 	}
@@ -100,7 +102,7 @@ func Execute(ctx context.Context, data []byte, args []string, out, stderr io.Wri
 	if e != nil {
 		return 1, e
 	}
-	if *output != "" {
+	if *output != "" && summary.Status == "success" {
 		if csvreport.IsCSV(*output) {
 			e = ExportCSV(ctx, s, db, *output, assets)
 		} else {
@@ -121,8 +123,99 @@ func Execute(ctx context.Context, data []byte, args []string, out, stderr io.Wri
 	}
 	return 0, nil
 }
+
+type report struct {
+	Changes  []store.Change            `json:"changes"`
+	Sources  []store.Observation       `json:"sources"`
+	Quality  *store.QualityReport      `json:"quality"`
+	Offline  bool                      `json:"offline"`
+	Bundle   photo.Bundle              `json:"bundle"`
+	Keys     []string                  `json:"keys"`
+	Status   []string                  `json:"status"`
+	NoImages []bool                    `json:"noImages"`
+	Evidence []map[string]sdk.Evidence `json:"evidence"`
+}
+
 func ExportCSV(ctx context.Context, s spec.Spec, db *store.DB, path string, assets fs.FS) error {
-	return csvreport.Export(ctx, path, s.Names(), func(visit func(sdk.Record) error) error { return db.EachRecord(ctx, visit) }, assets)
+	info := report{Offline: photo.Enabled(s)}
+	var err error
+	if info.Offline {
+		info.Bundle.Images = []photo.Entry{}
+		info.Bundle.Collection, err = db.LastImages(ctx)
+		if err != nil {
+			return err
+		}
+	}
+	info.Changes, err = db.Changes(ctx)
+	if err != nil {
+		return err
+	}
+	info.Quality, err = db.LastQuality(ctx)
+	if err != nil {
+		return err
+	}
+	if err = db.Observations(ctx, func(o store.Observation) error { info.Sources = append(info.Sources, o); return nil }); err != nil {
+		return err
+	}
+	dir := filepath.Dir(path)
+	extra := csvreport.Sidecars{}
+	local := []sdk.Record{}
+	visit := func(yield func(sdk.Record) error) error {
+		consume := func(r sdk.Record) error {
+			info.Keys = append(info.Keys, r.Key)
+			info.Status = append(info.Status, r.Status)
+			info.Evidence = append(info.Evidence, r.Provenance)
+			info.NoImages = append(info.NoImages, r.NoImages)
+			if r.Change != "" {
+				if r.Fields == nil {
+					r.Fields = map[string]any{}
+				}
+				for k, v := range map[string]string{"_change": r.Change, "_key": r.Key} {
+					for {
+						if _, ok := s.Fields[k]; !ok {
+							break
+						}
+						k = "_" + k
+					}
+					r.Fields[k] = v
+				}
+			}
+			return yield(r)
+		}
+		if !info.Offline {
+			return db.EachRecord(ctx, consume)
+		}
+		if err := db.EachRecord(ctx, func(r sdk.Record) error { local = append(local, r); return nil }); err != nil {
+			return err
+		}
+		for i := range local {
+			if err := info.Bundle.Localize(ctx, s, db, dir, &local[i]); err != nil {
+				return err
+			}
+			if err := consume(local[i]); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if info.Offline {
+		stem := strings.TrimSuffix(path, filepath.Ext(path))
+		extra[stem+".manifest.json"] = func(w io.Writer) error { return json.NewEncoder(w).Encode(info.Bundle) }
+		extra[stem+".json"] = func(w io.Writer) error { return json.NewEncoder(w).Encode(local) }
+	}
+	return csvreport.ExportReport(ctx, path, s.Names(), visit, assets, &info, extra)
+}
+
+func CheckPaths(s spec.Spec, path, state string, inputs ...string) error {
+	if photo.Enabled(s) && csvreport.IsCSV(path) {
+		stem := strings.TrimSuffix(path, filepath.Ext(path))
+		for _, extra := range []string{stem + ".json", stem + ".manifest.json"} {
+			if err := CheckOutput(extra, state, inputs...); err != nil {
+				return err
+			}
+		}
+	}
+	return CheckOutput(path, state, inputs...)
 }
 func CheckOutput(path, state string, inputs ...string) error {
 	protected := append([]string{state, state + "-shm", state + "-wal", state + ".lock"}, inputs...)

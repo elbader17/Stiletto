@@ -21,6 +21,7 @@ import (
 	_ "modernc.org/sqlite"
 	"stiletto/internal/frontier"
 	"stiletto/internal/guard"
+	"stiletto/internal/spec"
 	"stiletto/pkg/sdk"
 )
 
@@ -34,13 +35,15 @@ func stateError(e error) error {
 }
 
 type DB struct {
-	read   *sql.Tx
-	db     *sql.DB
-	lease  *sql.Conn
-	lock   *os.File
-	job    string
-	pg     bool
-	shared bool
+	read        *sql.Tx
+	db          *sql.DB
+	lease       *sql.Conn
+	lock        *os.File
+	job         string
+	pg          bool
+	shared      bool
+	config      spec.Spec
+	changesOnly bool
 }
 
 func Open(ctx context.Context, location, job string) (*DB, error) {
@@ -130,8 +133,15 @@ func open(ctx context.Context, location, job string, shared bool) (*DB, error) {
 		"CREATE TABLE IF NOT EXISTS pages(job TEXT,url TEXT,hash TEXT,raw_hash TEXT,screenshot_hash TEXT,media TEXT,robots TEXT,etag TEXT,modified TEXT,egress TEXT,PRIMARY KEY(job,url))",
 		"CREATE TABLE IF NOT EXISTS records(job TEXT,id TEXT,url TEXT,payload TEXT,fingerprint TEXT,PRIMARY KEY(job,id))",
 		"CREATE INDEX IF NOT EXISTS records_url ON records(job,url)",
-		"CREATE TABLE IF NOT EXISTS deliveries(job TEXT,destination TEXT,cursor BIGINT,PRIMARY KEY(job,destination))",
+		"CREATE TABLE IF NOT EXISTS photos(job TEXT,url TEXT,digest TEXT,format TEXT,ts BIGINT,PRIMARY KEY(job,url))",
+		"CREATE TABLE IF NOT EXISTS photo_data(digest TEXT PRIMARY KEY,body BYTEA NOT NULL)",
+		"CREATE TABLE IF NOT EXISTS candidates(job TEXT,url TEXT,id TEXT,payload TEXT,fingerprint TEXT,priority INTEGER,PRIMARY KEY(job,url,id))",
+		"CREATE INDEX IF NOT EXISTS candidates_keys ON candidates(job,id,priority,url)",
+		"CREATE TABLE IF NOT EXISTS schedule(job TEXT,url TEXT,due BIGINT,PRIMARY KEY(job,url))",
 		"CREATE TABLE IF NOT EXISTS events(seq " + seq + ",job TEXT,at TEXT,kind TEXT,url TEXT,details TEXT)",
+		"CREATE INDEX IF NOT EXISTS events_kind ON events(job,kind,seq)",
+		"CREATE TABLE IF NOT EXISTS deliveries(job TEXT,destination TEXT,cursor BIGINT,PRIMARY KEY(job,destination))",
+
 		"CREATE INDEX IF NOT EXISTS events_job ON events(job,at)",
 	} {
 		if _, e = schemaTx.ExecContext(ctx, ddl); e != nil {
@@ -216,12 +226,34 @@ func (s *DB) Start(ctx context.Context, hash string, seeds []sdk.Task, fresh boo
 		}
 		tables := []string{"tasks"}
 		if prior != hash {
-			tables = append(tables, "records", "pages")
+			tables = append(tables, "records", "pages", "schedule", "candidates", "photos")
 		}
 		for _, table := range tables {
 			if _, e = tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE job=$1", s.job); e != nil {
 				return e
 			}
+		}
+	}
+	if fresh || prior == "" {
+		if _, e = tx.ExecContext(ctx, "DELETE FROM candidates WHERE job=$1", s.job); e != nil {
+			return e
+		}
+	}
+	due := false
+	if !fresh && !s.shared && len(s.config.Freshness) > 0 {
+		res, err := tx.ExecContext(ctx, "UPDATE tasks SET status='pending' WHERE job=$1 AND status='done' AND NOT EXISTS (SELECT 1 FROM tasks WHERE job=$1 AND status='pending') AND url IN (SELECT url FROM schedule WHERE job=$1 AND due<=$2)", s.job, time.Now().UnixMilli())
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		due = n > 0
+	}
+	if fresh || prior == "" || due {
+		if err := s.log(ctx, tx, "traversal", "", map[string]any{"hash": hash, "fresh": fresh, "due": due}); err != nil {
+			return err
 		}
 	}
 	if _, e = tx.ExecContext(ctx, "INSERT INTO jobs(job,hash) VALUES($1,$2) ON CONFLICT(job) DO UPDATE SET hash=excluded.hash", s.job, hash); e != nil {
@@ -279,6 +311,11 @@ func (s *DB) Cached(ctx context.Context, url string) (Page, error) {
 }
 
 type Outcome struct {
+	Policy   *sdk.RobotsIssue
+	EmptyOK  bool
+	Withdraw bool
+	Listing  bool
+
 	Task    sdk.Task
 	Status  string
 	Detail  any
@@ -322,12 +359,22 @@ func (s *DB) Artifact(ctx context.Context, url, kind string, w io.Writer) error 
 	return e
 }
 
-func (s *DB) Commit(ctx context.Context, o Outcome) (int, error) {
+func (s *DB) Commit(ctx context.Context, o Outcome) (int, error) { return s.Checkpoint(ctx, &o) }
+
+func (s *DB) Checkpoint(ctx context.Context, o *Outcome) (int, error) {
 	tx, e := s.db.BeginTx(ctx, nil)
 	if e != nil {
 		return 0, e
 	}
 	defer tx.Rollback()
+	if s.pg && s.shared {
+		if _, e = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtext($1),0)", s.job); e != nil {
+			return 0, e
+		}
+	}
+	if err := s.checkPage(ctx, tx, o); err != nil {
+		return 0, err
+	}
 	if _, e = tx.ExecContext(ctx, "UPDATE tasks SET status=$1 WHERE job=$2 AND url=$3", o.Status, s.job, o.Task.URL); e != nil {
 		return 0, e
 	}
@@ -361,68 +408,20 @@ func (s *DB) Commit(ctx context.Context, o Outcome) (int, error) {
 		if _, e = tx.ExecContext(ctx, "INSERT INTO pages(job,url,hash,media,robots,etag,modified,egress,raw_hash,screenshot_hash) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(job,url) DO UPDATE SET hash=excluded.hash,media=excluded.media,robots=excluded.robots,etag=excluded.etag,modified=excluded.modified,egress=excluded.egress,raw_hash=excluded.raw_hash,screenshot_hash=excluded.screenshot_hash", s.job, p.URL, bodyHash, p.Media, p.Robots, p.Etag, p.Modified, p.Egress, rawHash, screenHash); e != nil {
 			return 0, e
 		}
-	} else if o.Status != "failed" && o.Status != "retry" {
+	} else if o.Withdraw || o.Status == "done" || o.Status == "redirect" || o.Status == "invalid" {
 		if _, e = tx.ExecContext(ctx, "DELETE FROM pages WHERE job=$1 AND url=$2", s.job, o.Task.URL); e != nil {
 			return 0, e
 		}
 	}
-	previous := map[string]bool{}
-	rows, e := tx.QueryContext(ctx, "SELECT id FROM records WHERE job=$1 AND url=$2", s.job, o.Task.URL)
+	changes, e := s.saveCandidates(ctx, tx, o)
 	if e != nil {
 		return 0, e
 	}
-	for rows.Next() {
-		var k string
-		if e = rows.Scan(&k); e != nil {
-			rows.Close()
-			return 0, e
-		}
-		previous[k] = true
+	details := map[string]any{"status": o.Status, "details": o.Detail, "records": len(o.Records), "depth": o.Task.Depth, "parent": o.Task.Parent, "egress": o.Egress}
+	if o.Policy != nil {
+		details["issue"] = o.Policy
 	}
-	e = rows.Err()
-	rows.Close()
-	if e != nil {
-		return 0, e
-	}
-	changes := 0
-	for _, r := range o.Records {
-		delete(previous, r.Key)
-		payload, e := json.Marshal(r)
-		if e != nil {
-			return 0, e
-		}
-		values, e := json.Marshal(r.Fields)
-		if e != nil {
-			return 0, e
-		}
-		finger := Hash(values)
-		var old string
-		e = tx.QueryRowContext(ctx, "SELECT fingerprint FROM records WHERE job=$1 AND id=$2", s.job, r.Key).Scan(&old)
-		if e != nil && !errors.Is(e, sql.ErrNoRows) {
-			return 0, e
-		}
-		if old != finger {
-			changes++
-			if e = s.log(ctx, tx, "change", r.URL, map[string]string{"key": r.Key, "before": old, "after": finger}); e != nil {
-				return 0, e
-			}
-		}
-		if _, e = tx.ExecContext(ctx, "INSERT INTO records(job,id,url,payload,fingerprint) VALUES($1,$2,$3,$4,$5) ON CONFLICT(job,id) DO UPDATE SET url=excluded.url,payload=excluded.payload,fingerprint=excluded.fingerprint", s.job, r.Key, r.URL, string(payload), finger); e != nil {
-			return 0, e
-		}
-	}
-	if o.Status != "failed" && o.Status != "retry" {
-		for key := range previous {
-			if _, e = tx.ExecContext(ctx, "DELETE FROM records WHERE job=$1 AND id=$2", s.job, key); e != nil {
-				return 0, e
-			}
-			changes++
-			if e = s.log(ctx, tx, "change", o.Task.URL, map[string]string{"key": key, "action": "deleted"}); e != nil {
-				return 0, e
-			}
-		}
-	}
-	if e = s.log(ctx, tx, "checkpoint", o.Task.URL, map[string]any{"status": o.Status, "details": o.Detail, "records": len(o.Records), "depth": o.Task.Depth, "parent": o.Task.Parent, "egress": o.Egress}); e != nil {
+	if e = s.log(ctx, tx, "checkpoint", o.Task.URL, details); e != nil {
 		return 0, e
 	}
 	return changes, tx.Commit()
@@ -448,6 +447,10 @@ func (s *DB) SetHost(ctx context.Context, origin, stop string, b guard.Budget) e
 	return stateError(e)
 }
 func (s *DB) Records(ctx context.Context, w io.Writer) error {
+	if s.changesOnly {
+		enc := json.NewEncoder(w)
+		return s.EachRecord(ctx, func(r sdk.Record) error { return enc.Encode(r) })
+	}
 	rows, e := s.reader().QueryContext(ctx, "SELECT payload FROM records WHERE job=$1 ORDER BY id", s.job)
 	if e != nil {
 		return e
@@ -579,6 +582,12 @@ func (s *DB) Metrics(ctx context.Context, w io.Writer) error {
 }
 
 func (s *DB) EachRecord(ctx context.Context, visit func(sdk.Record) error) error {
+	if s.changesOnly {
+		return s.deltas(ctx, visit)
+	}
+	return s.each(ctx, visit)
+}
+func (s *DB) each(ctx context.Context, visit func(sdk.Record) error) error {
 	rows, e := s.reader().QueryContext(ctx, "SELECT payload FROM records WHERE job=$1 ORDER BY id", s.job)
 	if e != nil {
 		return e

@@ -37,7 +37,7 @@ func New(contact, proxy string, timeout time.Duration, maxBytes int64) (*Client,
 		}
 		tr.Proxy = http.ProxyURL(u)
 	}
-	return &Client{client: &http.Client{Transport: tr, Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, maxBytes: maxBytes, agent: "Stiletto/0.1 (+" + contact + ")"}, nil
+	return &Client{client: &http.Client{Transport: tr, Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, maxBytes: maxBytes, agent: "Stiletto/1.0 (+" + contact + ")"}, nil
 }
 func (c *Client) Close() { c.client.CloseIdleConnections() }
 func (c *Client) Fetch(ctx context.Context, r sdk.Request) (sdk.Response, error) {
@@ -61,11 +61,15 @@ func (c *Client) Fetch(ctx context.Context, r sdk.Request) (sdk.Response, error)
 		out.Duration = time.Since(start)
 		return out, nil
 	}
-	out.Body, e = io.ReadAll(io.LimitReader(res.Body, c.maxBytes+1))
+	limit := c.maxBytes
+	if r.MaxBytes > 0 {
+		limit = min(limit, r.MaxBytes)
+	}
+	out.Body, e = io.ReadAll(io.LimitReader(res.Body, limit+1))
 	if e != nil {
 		return out, fmt.Errorf("%w: reading body: %w", sdk.ErrTransient, e)
 	}
-	if int64(len(out.Body)) > c.maxBytes {
+	if int64(len(out.Body)) > limit {
 		return out, fmt.Errorf("response exceeds byte limit")
 	}
 	out.Duration = time.Since(start)

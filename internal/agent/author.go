@@ -98,8 +98,14 @@ func Outline(body []byte, media string) (string, error) {
 	if e != nil {
 		return "", e
 	}
-	d.Find("script,style,noscript,svg,iframe,form").Remove()
 	var b strings.Builder
+	d.Find("script[type='application/ld+json']").EachWithBreak(func(_ int, n *goquery.Selection) bool {
+		if json.Valid([]byte(n.Text())) {
+			fmt.Fprintf(&b, "JSON-LD %s\n", short(n.Text(), 1000))
+		}
+		return b.Len() < 3000
+	})
+	d.Find("script,style,noscript,svg,iframe,form").Remove()
 	d.Find("*").EachWithBreak(func(_ int, s *goquery.Selection) bool {
 		if b.Len() > 12000 {
 			return false

@@ -4,9 +4,11 @@
   <img src="./stiletto-logo.jpeg" alt="Stiletto logo" width="560">
 </p>
 
-Stiletto is a Go framework for extracting data from web pages and APIs with declarative spiders. The CLI follows links within the spider's scope and enforces each origin's crawl rules. It commits records, newly discovered URLs, and crawl progress in one transaction. Each record includes its source URL, spider name, access classification, network route, and content hash.
+Stiletto is a Go framework for extracting data from web pages and APIs with declarative spiders. The CLI follows links within the spider's scope and enforces each origin's crawl rules. It checkpoints observations, newly discovered URLs, and crawl progress together. Keyed catalogs resolve conflicts before publishing a snapshot. Each record includes its source URL, spider name, access classification, network route, and content hash.
 
 For worked examples of how to read a catalog from a CDN, select records from HTML or JSON, follow a feed, and match product photos to exact models, see the [guide to scraping techniques](docs/scraping-techniques.md).
+
+The [catalog workflow](docs/catalog-workflow.md) covers source discovery, quality gates, field provenance, image bundles, incremental updates, and offline diagnostics. The [implementation roadmap](docs/roadmap.md) links each milestone to its tests.
 
 ## Run the local example
 
@@ -33,6 +35,23 @@ bin/stiletto replay examples/catalog.yaml
 ```
 
 The first run writes two books. The second reports `pages_processed: 0` because both pages are already in the checkpoint. The `replay` command applies the selectors to the locally archived pages. To check the site for changes, use `run` with `--fresh`. The other examples read an RSS feed and a JSON API from the same server.
+
+### Try a verified catalog
+
+With the example server running, use the [verified example](examples/verified.yaml) to explore quality checks and offline reporting. The sample books have no photos. The gallery populates when a source supplies image URLs.
+
+```sh
+bin/stiletto discover http://127.0.0.1:8080/catalog.html --contact operator@example.invalid --out .stiletto/discovery
+bin/stiletto run examples/verified.yaml --output exports/books/catalog.csv
+bin/stiletto diagnose examples/verified.yaml
+bin/stiletto export examples/verified.yaml --changes-only --output exports/books/changes.csv
+```
+
+For HTML listings, `discover` tests repeated cards and common pagination links. Check `sample_records` and review the generated YAML before crawling. When image collection is enabled, `run` and `diagnose` distinguish URLs found, files downloaded, cache hits and restrictions. The HTML overview includes a breakdown by reason.
+
+If Stiletto cannot establish crawl rules, `robots_issues` identifies the policy URL, failure class, attempt count and recommended action. Use `coverage` for individual decisions and `audit` to inspect each attempt. [Diagnostic fields and examples](docs/catalog-workflow.md#understand-crawl-policy-diagnostics)
+
+Open `exports/books/catalog.html` to inspect the records, field coverage, image gallery, change history, and access decisions. Output paths from `run` are replaced only after a successful crawl. A failed quality check leaves the last published snapshot available for review. Access withdrawals take effect immediately.
 
 ## Browse a CSV export
 
@@ -67,7 +86,7 @@ Supply an operator contact that the site owner can reach. You can set it at runt
 
 The optional `hosts` map configures each origin's minimum `delay`, the fraction of its advertised rate limit to use (`margin`, default 0.8), and minimum delays for path prefixes (`path_delays`). The engine honors `Crawl-delay`, `Retry-After`, and advertised quota windows.
 
-Each field takes a CSS selector, XPath, JSONPath, JSON-LD query, or regular expression. Use `attr` to extract an attribute and `json_items` to select rows from a JSON response. Field types are `string`, `int`, `number`, `currency`, `date`, `bool`, and `url`. If a required field is missing, the engine records an error in the page's audit trail. A stable key such as an ISBN lets you track the same record across runs. The default key uses the page URL and row position.
+Each field takes CSS, XPath, JSONPath, JSON-LD, metadata (`meta`), a regular expression, or an ordered `sources` list. Use `attr` to extract an attribute and `json_items` to select rows from a JSON response. Field types are `string`, `int`, `number`, `currency`, `date`, `bool`, `url`, and `urls`. If a required field is missing, the engine records an error in the page's audit trail. A stable key such as an ISBN lets you track the same record across runs. The default key uses the page URL and row position.
 
 A spider can start from `seeds`, `feeds`, or `sitemaps`. Their exact origins define the default scope. Use `scope` to restrict path prefixes per origin. The engine normalizes and deduplicates links and checks redirect destinations. YAML and TOML accept the same fields. The CLI validates relationships between fields and compiles selectors. Editors can use the [spider schema](schema/spider.json).
 
@@ -109,6 +128,9 @@ bin/stiletto run examples/cdn-catalog.yaml --output exports/catalog.csv
 
 | Command | Result |
 | --- | --- |
+| `discover URL --contact CONTACT --out DIR` | Inspect one public document, detect repeated rows, test selectors and report the sample count |
+| `diagnose SPEC [--fixture FILE] [--suggest FILE] [--ai]` | Check archived samples or a fixture and optionally save a reviewed selector proposal to a new path |
+| `export SPEC --changes-only` | Export additions, updates, and tombstones from the latest traversal |
 | `validate SPEC` | Validate the specification, scope, limits, and selectors |
 | `dry-run SPEC FIXTURE` | Extract records from a local HTML or JSON sample |
 | `check SPEC FIXTURE EXPECTED` | Compare extracted records with the expected output |
@@ -119,7 +141,7 @@ bin/stiletto run examples/cdn-catalog.yaml --output exports/catalog.csv
 | `export SPEC --output FILE.csv` | Save the current snapshot as a CSV and a matching HTML viewer |
 | `view FILE.csv` | Generate the HTML viewer from an existing CSV |
 | `replay SPEC` | Apply the current selectors to archived public pages |
-| `diff SPEC` | Show detected additions, updates, and deletions |
+| `diff SPEC` | Show detected additions, updates, deletions, and policy withdrawals |
 | `audit SPEC`, `scope SPEC`, `coverage SPEC` | Export audit events, access decisions, and observed responses by URL, respectively |
 | `metrics SPEC` | Export counters in Prometheus format |
 | `publish SPEC --to s3://bucket/key` | Publish a JSONL or Parquet snapshot to S3 or to GCS with a `gs://` destination |

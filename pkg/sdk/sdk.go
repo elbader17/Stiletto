@@ -18,6 +18,16 @@ var (
 	ErrDataScope        = errors.New("response held by datascope")
 )
 
+// RobotsIssue describes a crawl policy decision before dispatch.
+type RobotsIssue struct {
+	PolicyURL  string `json:"policy_url"`
+	Kind       string `json:"kind"`
+	HTTPStatus int    `json:"http_status,omitempty"`
+	Attempts   int    `json:"attempts"`
+	Reason     string `json:"reason"`
+	Action     string `json:"recommended_action"`
+}
+
 type Task struct {
 	URL    string `json:"url"`
 	Depth  int    `json:"depth"`
@@ -26,6 +36,7 @@ type Task struct {
 	Hops   int    `json:"redirect_hops,omitempty"`
 }
 type Request struct {
+	MaxBytes int64
 	Task
 	Header http.Header
 }
@@ -45,12 +56,22 @@ func Chain(handler Handler, chain ...Middleware) Handler {
 	return handler
 }
 
+type Evidence struct {
+	Source     string `json:"source"`
+	Selector   string `json:"selector"`
+	Attr       string `json:"attr,omitempty"`
+	ObservedAt string `json:"observed_at,omitempty"`
+}
 type Record struct {
-	Key      string         `json:"key"`
-	Fields   map[string]any `json:"fields"`
-	URL      string         `json:"url"`
-	Scope    string         `json:"scope"`
-	Spider   string         `json:"spider"`
-	Egress   string         `json:"egress"`
-	BodyHash string         `json:"body_hash"`
+	NoImages   bool                `json:"no_images,omitempty"`
+	Provenance map[string]Evidence `json:"provenance,omitempty"`
+	Status     string              `json:"status,omitempty"`
+	Change     string              `json:"change,omitempty"`
+	Key        string              `json:"key"`
+	Fields     map[string]any      `json:"fields"`
+	URL        string              `json:"url"`
+	Scope      string              `json:"scope"`
+	Spider     string              `json:"spider"`
+	Egress     string              `json:"egress"`
+	BodyHash   string              `json:"body_hash"`
 }

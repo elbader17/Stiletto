@@ -2,6 +2,7 @@ package politeness
 
 import (
 	"context"
+	"errors"
 	"mime"
 	"net/http"
 	"strconv"
@@ -110,7 +111,12 @@ func (g *Gateway) robots(ctx context.Context, h *host, origin string) error {
 	raw := origin + "/robots.txt"
 	// The shortest lifetime in the redirect chain limits reuse of the final policy.
 	ttl := 24 * time.Hour
-checkPolicy:
+	reject := func(status int, kind, reason string) error {
+		h.group, h.sitemaps, h.policyHeaders, h.policyURL = nil, nil, nil, ""
+		h.expires = time.Now().Add(min(time.Hour, ttl))
+		h.policyErr = policyError(origin, status, kind, reason, "Review the published policy or contact the site owner.", sdk.ErrRobotsDisallowed)
+		return h.policyErr
+	}
 	for hops := 0; hops <= 5; hops++ {
 		req := sdk.Request{Task: sdk.Task{URL: raw, Kind: "robots"}}
 		if raw == h.policyURL {
@@ -124,21 +130,26 @@ checkPolicy:
 		}
 		res, err := g.request(ctx, h, origin, req)
 		if err != nil {
-			return err
+			// An existing origin stop prevents dispatch, including the policy
+			// request. Preserve the original stop and its last measured evidence.
+			if res.Status == 0 && (errors.Is(err, sdk.ErrBlocked) || errors.Is(err, sdk.ErrRateLimited) || errors.Is(err, sdk.ErrSoftBlocked)) {
+				return err
+			}
+			return policyRequestError(origin, res.Status, err)
 		}
 		now := time.Now()
 		meta := policyHeaders(nil, res.Header)
 		d := datascope.Classify(res.Status, nil, res.Header, res.Body)
 		if d.Class != "Public" && !(d.Class == "Unknown" && d.Reason == "non-success status") {
-			break
+			return reject(res.Status, "unusable_response", "Policy response withheld due to "+d.Reason)
 		}
 		if res.Status == http.StatusNotModified {
 			if len(req.Header) == 0 || h.group == nil {
-				break
+				return reject(res.Status, "invalid_validator", "No matching cached rules for this response")
 			}
 			if etag := res.Header.Get("ETag"); etag != "" && req.Header.Get("If-None-Match") != "" &&
 				strings.TrimPrefix(etag, "W/") != strings.TrimPrefix(req.Header.Get("If-None-Match"), "W/") {
-				break
+				return reject(res.Status, "invalid_validator", "The policy ETag changed during revalidation")
 			}
 			meta = policyHeaders(h.policyHeaders, res.Header)
 		}
@@ -148,7 +159,7 @@ checkPolicy:
 			location := res.Header.Get("Location")
 			u, err := frontier.Normalize(raw, location)
 			if location == "" || err != nil || frontier.Origin(u) != origin {
-				break
+				return reject(res.Status, "redirect", "The policy redirect is invalid or leaves the origin")
 			}
 			raw = u
 			continue
@@ -156,20 +167,22 @@ checkPolicy:
 		switch res.Status {
 		case http.StatusNotFound, http.StatusGone:
 			h.group = nil
+			h.sitemaps = nil
 		case http.StatusNotModified:
 			// The validators refer to the parsed rules for this exact URL.
 		case http.StatusOK:
 			media, _, err := mime.ParseMediaType(res.Header.Get("Content-Type"))
 			if err != nil || media != "text/plain" || d.Class != "Public" {
-				break checkPolicy
+				return reject(res.Status, "content_type", "Expected a public text/plain robots.txt response")
 			}
 			data, err := robotstxt.FromBytes(res.Body)
 			if err != nil {
-				break checkPolicy
+				return reject(res.Status, "parse", "The published crawl policy could not be parsed")
 			}
 			h.group = data.FindGroup("Stiletto")
+			h.sitemaps = data.Sitemaps
 		default:
-			break checkPolicy
+			return reject(res.Status, "http", "Unexpected response from the policy endpoint")
 		}
 		h.policyURL, h.policyHeaders = "", nil
 		if store && h.group != nil {
@@ -187,8 +200,5 @@ checkPolicy:
 		}
 		return nil
 	}
-	h.group, h.policyHeaders, h.policyURL = nil, nil, ""
-	h.expires = time.Now().Add(min(time.Hour, ttl))
-	h.policyErr = sdk.ErrRobotsDisallowed
-	return h.policyErr
+	return reject(0, "redirect", "The policy redirect limit was exceeded")
 }

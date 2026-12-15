@@ -1,0 +1,39 @@
+version: 1
+name: verified-books
+contact: operator@example.invalid
+seeds: [http://127.0.0.1:8080/catalog.html]
+items: article[itemtype="Book"]
+follow: 'a[rel="next"]'
+fields:
+  isbn: {css: "[data-isbn]", attr: data-isbn, required: true}
+  title:
+    required: true
+    sources:
+      - jsonld: $.name
+      - css: h2
+  price: {css: .price, type: currency}
+  image_url:
+    type: url
+    sources:
+      - css: img[srcset]
+        attr: srcset
+      - css: img[src]
+        attr: src
+key: [isbn]
+quality:
+  min_records: 2
+  max_drop_percent: 30
+  unique_keys: true
+  required_coverage: {title: 100, price: 90}
+  on_failure: quarantine
+freshness: {catalog: 24h, prices: 6h, images: 30d}
+assets:
+  images:
+    enabled: true
+    download: true
+    deduplicate: true
+    generate_thumbnails: true
+    max_size: 5MB
+    limit: 100
+    formats: [jpeg, png, webp]
+limits: {pages: 10, depth: 1, delay: 250ms}

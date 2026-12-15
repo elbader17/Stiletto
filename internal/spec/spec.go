@@ -20,13 +20,17 @@ import (
 )
 
 type Spec struct {
+	Quality   *Quality          `yaml:"quality,omitempty" json:"quality,omitempty"`
+	Assets    *Assets           `yaml:"assets,omitempty" json:"assets,omitempty"`
+	Freshness map[string]string `yaml:"freshness,omitempty" json:"freshness,omitempty"`
+
 	Hosts      map[string]HostPolicy `yaml:"hosts,omitempty" json:"hosts,omitempty"`
 	Egress     map[string]Exit       `yaml:"egress,omitempty" json:"egress,omitempty"`
 	API        map[string]APIAccess  `yaml:"api_access,omitempty" json:"api_access,omitempty"`
 	Version    int                   `yaml:"version" json:"version"`
 	Name       string                `yaml:"name" json:"name"`
 	Contact    string                `yaml:"contact" json:"contact"`
-	Seeds      []string              `yaml:"seeds" json:"seeds"`
+	Seeds      []string              `yaml:"seeds,omitempty" json:"seeds"`
 	Scope      map[string][]string   `yaml:"scope,omitempty" json:"scope,omitempty"`
 	Sitemaps   []string              `yaml:"sitemaps,omitempty" json:"sitemaps,omitempty"`
 	Feeds      []string              `yaml:"feeds,omitempty" json:"feeds,omitempty"`
@@ -55,14 +59,16 @@ type Limits struct {
 	Retries int           `yaml:"retries" json:"retries"`
 }
 type Field struct {
-	CSS      string `yaml:"css,omitempty" json:"css,omitempty"`
-	XPath    string `yaml:"xpath,omitempty" json:"xpath,omitempty"`
-	JSONPath string `yaml:"jsonpath,omitempty" json:"jsonpath,omitempty"`
-	JSONLD   string `yaml:"jsonld,omitempty" json:"jsonld,omitempty"`
-	Regex    string `yaml:"regex,omitempty" json:"regex,omitempty"`
-	Attr     string `yaml:"attr,omitempty" json:"attr,omitempty"`
-	Type     string `yaml:"type,omitempty" json:"type,omitempty"`
-	Required bool   `yaml:"required,omitempty" json:"required,omitempty"`
+	Meta     string  `yaml:"meta,omitempty" json:"meta,omitempty"`
+	Sources  []Field `yaml:"sources,omitempty" json:"sources,omitempty"`
+	CSS      string  `yaml:"css,omitempty" json:"css,omitempty"`
+	XPath    string  `yaml:"xpath,omitempty" json:"xpath,omitempty"`
+	JSONPath string  `yaml:"jsonpath,omitempty" json:"jsonpath,omitempty"`
+	JSONLD   string  `yaml:"jsonld,omitempty" json:"jsonld,omitempty"`
+	Regex    string  `yaml:"regex,omitempty" json:"regex,omitempty"`
+	Attr     string  `yaml:"attr,omitempty" json:"attr,omitempty"`
+	Type     string  `yaml:"type,omitempty" json:"type,omitempty"`
+	Required bool    `yaml:"required,omitempty" json:"required,omitempty"`
 }
 
 func Parse(data []byte) (Spec, error) {
@@ -147,6 +153,9 @@ func Parse(data []byte) (Spec, error) {
 		}
 		s.CDNSources[i].URL = u
 		seen[u] = true
+	}
+	if err := s.validateOptions(); err != nil {
+		return s, err
 	}
 	return s, s.validateAccess()
 }

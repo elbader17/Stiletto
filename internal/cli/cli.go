@@ -27,15 +27,17 @@ import (
 	"stiletto/pkg/sdk"
 )
 
-const usage = `Stiletto 0.1 — resumable public-data crawls
+const usage = `Stiletto 1.0 — resumable public-data crawls
 
+  stiletto discover URL --contact CONTACT [--out DIR] [--fixture FILE]
+  stiletto diagnose SPEC [--state PATH|DSN] [--fixture FILE] [--suggest FILE] [--ai]
   stiletto validate SPEC
   stiletto run SPEC [--state PATH|DSN] [--pages N] [--output FILE] [--fresh]
   stiletto build SPEC --output BINARY
   stiletto dry-run SPEC FIXTURE
   stiletto check SPEC FIXTURE EXPECTED
   stiletto new --name NAME --seed URL --contact CONTACT --describe TEXT --out DIR [--fixture FILE]
-  stiletto export SPEC [--state PATH|DSN] [--format jsonl|parquet|csv] [--output FILE.csv]
+  stiletto export SPEC [--state PATH|DSN] [--format jsonl|parquet|csv] [--changes-only] [--output FILE.csv]
   stiletto view FILE.csv
   stiletto replay|diff|audit|scope|coverage|metrics SPEC [--state PATH|DSN]
   stiletto publish SPEC --to s3://bucket/key|gs://bucket/key [--format jsonl|parquet]
@@ -70,6 +72,10 @@ func Main(ctx context.Context, args []string, input io.Reader, out, stderr io.Wr
 		}
 		_, err := fmt.Fprintln(out, csvreport.HTMLPath(args[1]))
 		return 0, err
+	case "discover":
+		return 0, discover(ctx, args[1:], out, stderr, sources)
+	case "diagnose":
+		return 0, diagnose(ctx, args[1:], out, stderr)
 	case "new":
 		return 0, author(ctx, args[1:], input, out, stderr)
 	case "run", "validate", "build", "dry-run", "check", "export", "replay", "diff", "audit", "scope", "coverage", "metrics", "notify", "publish", "raw", "screenshot":
@@ -138,6 +144,12 @@ func Main(ctx context.Context, args []string, input io.Reader, out, stderr io.Wr
 			if e = dec.Decode(&expected); e != nil {
 				return 1, e
 			}
+			// Older fixtures predate field-level evidence.
+			for i, r := range expected {
+				if r.Provenance == nil && i < len(result.Records) {
+					result.Records[i].Provenance = nil
+				}
+			}
 			actual, _ := json.Marshal(result.Records)
 			want, _ := json.Marshal(expected)
 			if !bytes.Equal(actual, want) {
@@ -170,6 +182,7 @@ func Main(ctx context.Context, args []string, input io.Reader, out, stderr io.Wr
 		return 0, buildspider.Binary(ctx, sources, s, data, *dest)
 	}
 	var dest, format, pageURL, output string
+	var changes bool
 	if cmd == "screenshot" || cmd == "raw" {
 		f.StringVar(&pageURL, "url", "", "archived page URL")
 	}
@@ -177,6 +190,7 @@ func Main(ctx context.Context, args []string, input io.Reader, out, stderr io.Wr
 		f.StringVar(&dest, "to", "", "delivery destination")
 	}
 	if cmd == "export" {
+		f.BoolVar(&changes, "changes-only", false, "export changed keys since the latest traversal, including tombstones")
 		f.StringVar(&output, "output", "", "CSV file to write with its HTML viewer")
 		f.StringVar(&format, "format", "", "jsonl, parquet, or csv")
 	} else if cmd == "publish" {
@@ -200,7 +214,7 @@ func Main(ctx context.Context, args []string, input io.Reader, out, stderr io.Wr
 			if format != "csv" || !csvreport.IsCSV(output) {
 				return 1, fmt.Errorf("CSV and HTML export requires --output FILE.csv")
 			}
-			if e = runner.CheckOutput(output, *state, args[1]); e != nil {
+			if e = runner.CheckPaths(s, output, *state, args[1]); e != nil {
 				return 1, e
 			}
 		}
@@ -216,6 +230,7 @@ func Main(ctx context.Context, args []string, input io.Reader, out, stderr io.Wr
 	defer db.Close()
 	switch cmd {
 	case "export":
+		db.ChangesOnly(changes)
 		if format == "csv" {
 			if e = runner.ExportCSV(ctx, s, db, output, sources); e == nil {
 				_, e = fmt.Fprintln(out, output, csvreport.HTMLPath(output))
@@ -232,7 +247,7 @@ func Main(ctx context.Context, args []string, input io.Reader, out, stderr io.Wr
 	case "replay":
 		e = runner.Replay(ctx, s, db, out)
 	case "diff":
-		e = db.Events(ctx, []string{"change"}, out)
+		e = db.Events(ctx, []string{"change", "withdrawal"}, out)
 	case "scope":
 		e = db.Events(ctx, []string{"scope"}, out)
 	case "coverage":

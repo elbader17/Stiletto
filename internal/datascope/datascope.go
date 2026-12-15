@@ -14,6 +14,12 @@ type Decision struct {
 }
 
 func Classify(status int, request, h http.Header, body []byte) Decision {
+	return classify(status, request, h, body, false)
+}
+func Image(status int, h http.Header, body []byte) Decision {
+	return classify(status, nil, h, body, true)
+}
+func classify(status int, request, h http.Header, body []byte, image bool) Decision {
 	if status == 401 || status == 402 || status == 403 || h.Get("WWW-Authenticate") != "" {
 		return Decision{"EntitlementGated", "access control"}
 	}
@@ -50,6 +56,12 @@ func Classify(status int, request, h http.Header, body []byte) Decision {
 		return Decision{"Unknown", "non-success status"}
 	}
 	ct, _, _ := mime.ParseMediaType(h.Get("Content-Type"))
+	if image {
+		if status == 200 && (ct == "image/jpeg" || ct == "image/png" || ct == "image/webp") {
+			return Decision{"Public", "anonymous image"}
+		}
+		return Decision{"Unknown", "expected a supported image response"}
+	}
 	switch {
 	case ct == "text/html", ct == "text/plain", ct == "text/csv", ct == "text/xml", ct == "text/css", ct == "text/javascript", ct == "application/javascript", ct == "application/json", ct == "application/xml", strings.HasSuffix(ct, "+xml"), strings.HasSuffix(ct, "+json"):
 		return Decision{"Public", "anonymous success with recognized content type"}

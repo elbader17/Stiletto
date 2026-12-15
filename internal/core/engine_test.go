@@ -371,6 +371,9 @@ func TestRobotsRevalidationBeforeDispatch(t *testing.T) {
 	s.Name = t.Name()
 	s.Limits.Retries = 0
 	got := run(t, context.Background(), s, state(t, s), Options{Fresh: true})
+	if len(got.RobotsIssues) != 2 || got.RobotsIssues[0].Kind != "disallowed" || got.RobotsIssues[1].HTTPStatus != 503 {
+		t.Fatal(got.RobotsIssues)
+	}
 	if got.Written != 2 || got.Counts["disallowed"] != 1 || got.Counts["retry"] != 1 || pages.Load() != 2 || reads.Load() != 4 {
 		t.Fatal(got, reads.Load(), pages.Load())
 	}
@@ -431,7 +434,15 @@ func TestUnusableRobotsResponseStopsPage(t *testing.T) {
 			defer srv.Close()
 			s := spider(t, srv.URL)
 			s.Name = strings.ReplaceAll(t.Name(), "/", "-")
-			sum := run(t, context.Background(), s, state(t, s), Options{Fresh: true})
+			db := state(t, s)
+			sum := run(t, context.Background(), s, db, Options{Fresh: true})
+			if len(sum.RobotsIssues) != 1 || sum.RobotsIssues[0].Kind == "disallowed" || sum.RobotsIssues[0].HTTPStatus != tt.status {
+				t.Fatal(sum.RobotsIssues)
+			}
+			var report bytes.Buffer
+			if err := db.Coverage(context.Background(), &report); err != nil || !strings.Contains(report.String(), "Policy unavailable") || !strings.Contains(report.String(), "robots_issue") {
+				t.Fatal(err, report.String())
+			}
 			if pages.Load() != 0 || sum.Counts["disallowed"] != 1 {
 				t.Fatal(sum, pages.Load())
 			}

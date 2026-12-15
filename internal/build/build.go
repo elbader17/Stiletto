@@ -52,6 +52,8 @@ func Binary(ctx context.Context, sources fs.FS, s spec.Spec, data []byte, dest s
 	for i, k := range s.Names() {
 		typ := "string"
 		switch s.Fields[k].Type {
+		case "urls":
+			typ = "[]string"
 		case "int":
 			typ = "int64"
 		case "number", "currency":

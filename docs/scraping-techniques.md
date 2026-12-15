@@ -11,6 +11,8 @@ Start with the smallest published source that contains the fields you need. A ca
 | A page that populates fields after JavaScript runs | [Render the document](#rendering-javascript-dependent-pages) | The DOM captured when the target element is ready |
 | Catalog photos, illustrated specifications, or historical listings | [Match evidence to a record](#matching-photos-and-historical-evidence) | An image or observation associated with an exact identifier |
 
+See the [catalog workflow](catalog-workflow.md) for executable examples of discovery, source precedence, quality gates, downloadable images, and selector diagnostics.
+
 ## Reading a published catalog from a CDN
 
 A content delivery network (CDN) distributes files from servers closer to readers. The publisher supplies the file and defines its contents. For scraping, the advantage comes from the **representation**. If a retailer publishes one CSV with a row per product, the spider can read the whole catalog without visiting a detail page for each SKU. A CDN that serves only photos can supply those photos, but a catalog or product page still has to establish which photo belongs to which item. [MDN glossary of content delivery networks](https://developer.mozilla.org/en-US/docs/Glossary/CDN)

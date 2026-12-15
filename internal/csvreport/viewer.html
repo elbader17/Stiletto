@@ -20,11 +20,27 @@
       </div>
       <div class="art" aria-hidden="true"><div class="orbit"></div><div class="blade"></div></div>
     </section>
-    <section class="data" aria-labelledby="records-title">
+    <nav id="views" aria-label="Report views">
+      <button type="button" data-view="overview">Overview</button>
+      <button type="button" data-view="records" aria-pressed="true">Records</button>
+      <button type="button" data-view="gallery">Gallery</button>
+      <button type="button" data-view="changes">Changes</button>
+      <button type="button" data-view="sources">Sources</button>
+    </nav>
+    <section id="insights" hidden></section>
+    <section id="data" class="data" aria-labelledby="records-title">
       <div class="tools"><h2 id="records-title">Records</h2>
+        <select id="filter" aria-label="Filter records">
+          <option value="">All records</option>
+          <option value="with">With photos</option>
+          <option value="missing">Missing photos</option>
+          <option value="changed">Changed records</option>
+          <option value="review">Needs review</option>
+        </select>
         <label class="search"><span aria-hidden="true"></span><input id="search" type="search" placeholder="Search records" aria-label="Search all fields" autocomplete="off"></label>
       </div>
-      <div class="table-scroll" tabindex="0" role="region" aria-label="Exported records">
+      <div id="gallery" hidden></div>
+      <div id="records" class="table-scroll" tabindex="0" role="region" aria-label="Exported records">
         <table><thead><tr id="columns"></tr></thead><tbody id="body"></tbody></table>
       </div>
       <p class="empty" id="empty" hidden></p>
@@ -40,3 +56,4 @@
     <a id="original" target="_blank" rel="noopener noreferrer">Open original image ↗</a>
   </dialog>
   <script type="application/json" id="fields">{{.Header}}</script>
+  <script type="application/json" id="report">{{.Report}}</script>

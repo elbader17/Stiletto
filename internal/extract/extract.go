@@ -24,18 +24,21 @@ import (
 )
 
 type field struct {
-	name  string
-	def   spec.Field
-	css   cascadia.Selector
-	xpath *xpath.Expr
-	query jp.Expr
-	re    *regexp.Regexp
+	sources  []field
+	evidence sdk.Evidence
+	name     string
+	def      spec.Field
+	css      cascadia.Selector
+	xpath    *xpath.Expr
+	query    jp.Expr
+	re       *regexp.Regexp
 }
 type Extractor struct {
-	s             spec.Spec
-	fields        []field
-	items, follow cascadia.Selector
-	rows          jp.Expr
+	s                    spec.Spec
+	fields               []field
+	items, follow, empty cascadia.Selector
+	hasLD                bool
+	rows                 jp.Expr
 }
 
 func Compile(s spec.Spec) (*Extractor, error) {
@@ -70,43 +73,39 @@ func Compile(s spec.Spec) (*Extractor, error) {
 			return nil, err
 		}
 	}
+	if s.Quality != nil && s.Quality.EmptySelector != "" {
+		x.empty, err = cascadia.Compile(s.Quality.EmptySelector)
+		if err != nil {
+			return nil, fmt.Errorf("empty_selector: %w", err)
+		}
+	}
 	for _, name := range s.Names() {
 		d := s.Fields[name]
-		f := field{name: name, def: d}
-		count := 0
 		if strings.TrimSpace(name) == "" {
 			return nil, fmt.Errorf("empty field name")
 		}
-		for _, v := range []string{d.CSS, d.XPath, d.JSONPath, d.JSONLD, d.Regex} {
-			if v != "" {
-				count++
-			}
-		}
-		if count != 1 {
-			return nil, fmt.Errorf("%s requires one selector", name)
-		}
-		if d.Attr != "" && d.CSS == "" && d.XPath == "" {
-			return nil, fmt.Errorf("%s: attr needs css or xpath", name)
-		}
-		switch {
-		case d.CSS != "":
-			f.css, err = cascadia.Compile(d.CSS)
-		case d.XPath != "":
-			f.xpath, err = xpath.Compile(d.XPath)
-		case d.Regex != "":
-			f.re, err = regexp.Compile(d.Regex)
-		case d.JSONPath != "":
-			f.query, err = jp.ParseString(d.JSONPath)
-		default:
-			f.query, err = jp.ParseString(d.JSONLD)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("field %s: %w", name, err)
-		}
 		switch d.Type {
-		case "", "string", "int", "number", "bool", "url", "date", "currency":
+		case "", "string", "int", "number", "bool", "url", "urls", "date", "currency":
 		default:
 			return nil, fmt.Errorf("invalid type %q", d.Type)
+		}
+		f := field{name: name, def: d}
+		defs := d.Sources
+		if defs == nil {
+			defs = []spec.Field{d}
+		} else if len(defs) == 0 || d.CSS+d.XPath+d.JSONPath+d.JSONLD+d.Regex+d.Meta+d.Attr != "" {
+			return nil, fmt.Errorf("%s: use sources or one selector", name)
+		}
+		for _, src := range defs {
+			if d.Sources != nil && (src.Type != "" || src.Required || src.Sources != nil) {
+				return nil, fmt.Errorf("%s: sources only accept selectors and attr", name)
+			}
+			a, err := compileSource(src)
+			if err != nil {
+				return nil, fmt.Errorf("field %s: %w", name, err)
+			}
+			x.hasLD = x.hasLD || src.JSONLD != ""
+			f.sources = append(f.sources, a)
 		}
 		x.fields = append(x.fields, f)
 	}
@@ -117,6 +116,9 @@ type Result struct {
 	Records   []sdk.Record
 	Links     []string
 	NoArchive bool
+	Withdrawn bool
+	EmptyOK   bool
+	NoImages  bool
 }
 
 func (x *Extractor) Extract(raw string, body []byte, media, robots string) (Result, error) {
@@ -163,6 +165,8 @@ func (x *Extractor) Extract(raw string, body []byte, media, robots string) (Resu
 		}
 	}
 	directives := Directives(robots)
+	result.EmptyOK = x.empty != nil && doc != nil && doc.FindMatcher(x.empty).Length() > 0
+	result.NoImages = directives["noimageindex"]
 	result.NoArchive = directives["noarchive"] || directives["none"]
 	if doc != nil && x.follow != nil && !directives["nofollow"] && !directives["none"] {
 		doc.FindMatcher(x.follow).Each(func(_ int, s *goquery.Selection) {
@@ -178,6 +182,7 @@ func (x *Extractor) Extract(raw string, body []byte, media, robots string) (Resu
 	}
 	if directives["noindex"] || directives["none"] {
 		result.NoArchive = true
+		result.Withdrawn = true
 		return result, nil
 	}
 	n := len(rows) + len(selections)
@@ -198,19 +203,35 @@ func (x *Extractor) Extract(raw string, body []byte, media, robots string) (Resu
 
 func (x *Extractor) appendRecord(result *Result, raw, base string, i int, sel *goquery.Selection, row any, body []byte) error {
 	fields := map[string]any{}
+	evidence := map[string]sdk.Evidence{}
+	var entity any
+	if sel != nil && x.hasLD {
+		entity = x.entity(sel, body)
+	}
 	for _, f := range x.fields {
-		v := f.read(sel, row, body)
-		if v == nil || strings.TrimSpace(fmt.Sprint(v)) == "" {
+		var last error
+		for _, src := range f.sources {
+			v := src.read(sel, row, body, entity)
+			if v == nil || strings.TrimSpace(fmt.Sprint(v)) == "" {
+				continue
+			}
+			value, err := convert(f.def.Type, v, base)
+			if err != nil {
+				last = err
+				continue
+			}
+			fields[f.name] = value
+			evidence[f.name] = src.evidence
+			break
+		}
+		if _, ok := fields[f.name]; !ok {
+			if last != nil {
+				return fmt.Errorf("row %d field %s: %w", i+1, f.name, last)
+			}
 			if f.def.Required {
 				return fmt.Errorf("row %d: missing field %s", i+1, f.name)
 			}
-			continue
 		}
-		v, err := convert(f.def.Type, v, base)
-		if err != nil {
-			return fmt.Errorf("row %d field %s: %w", i+1, f.name, err)
-		}
-		fields[f.name] = v
 	}
 	if len(fields) == 0 {
 		return nil
@@ -228,7 +249,7 @@ func (x *Extractor) appendRecord(result *Result, raw, base string, i int, sel *g
 		}
 	}
 	b, _ := json.Marshal(parts)
-	result.Records = append(result.Records, sdk.Record{Key: fmt.Sprintf("%x", sha256.Sum256(b)), URL: raw, Fields: fields, Spider: x.s.Name, Scope: "Public"})
+	result.Records = append(result.Records, sdk.Record{Provenance: evidence, Key: fmt.Sprintf("%x", sha256.Sum256(b)), URL: raw, Fields: fields, Spider: x.s.Name, Scope: "Public"})
 	return nil
 }
 func MetaRobots(doc *goquery.Document) string {
@@ -248,7 +269,7 @@ func Directives(value string) map[string]bool {
 	}
 	return m
 }
-func (f field) read(s *goquery.Selection, row any, body []byte) any {
+func (f field) read(s *goquery.Selection, row any, body []byte, entity any) any {
 	switch {
 	case f.css != nil && s != nil:
 		a := s.FindMatcher(f.css).First()
@@ -256,6 +277,9 @@ func (f field) read(s *goquery.Selection, row any, body []byte) any {
 			a = s
 		}
 		if f.def.Attr != "" {
+			if f.def.Attr == "srcset" {
+				return bestCandidate(a.AttrOr("srcset", ""))
+			}
 			return a.AttrOr(f.def.Attr, "")
 		}
 		return a.Text()
@@ -268,14 +292,18 @@ func (f field) read(s *goquery.Selection, row any, body []byte) any {
 			return htmlquery.SelectAttr(node, f.def.Attr)
 		}
 		return htmlquery.InnerText(node)
-	case f.def.JSONLD != "" && s != nil:
-		for _, n := range s.Find("script[type='application/ld+json']").Nodes {
-			var v any
-			if json.Unmarshal([]byte(htmlquery.InnerText(n)), &v) == nil {
-				if a := f.query.Get(v); len(a) > 0 {
-					return a[0]
-				}
+	case f.def.Meta != "" && s != nil:
+		var content string
+		s.Find("meta").EachWithBreak(func(_ int, m *goquery.Selection) bool {
+			if strings.EqualFold(m.AttrOr("property", ""), f.def.Meta) || strings.EqualFold(m.AttrOr("name", ""), f.def.Meta) {
+				content = m.AttrOr("content", "")
 			}
+			return content == ""
+		})
+		return content
+	case f.def.JSONLD != "" && entity != nil:
+		if a := f.query.Get(entity); len(a) > 0 {
+			return a[0]
 		}
 	case f.def.JSONPath != "":
 		if a := f.query.Get(row); len(a) > 0 {
@@ -303,7 +331,13 @@ func convert(kind string, v any, base string) (any, error) {
 	t := strings.Join(strings.Fields(fmt.Sprint(v)), " ")
 	switch kind {
 	case "url":
-		return frontier.Normalize(base, t)
+		urls, err := imageURLs(v, base)
+		if err != nil {
+			return nil, err
+		}
+		return urls[0], nil
+	case "urls":
+		return imageURLs(v, base)
 	case "int":
 		return strconv.ParseInt(t, 10, 64)
 	case "number", "currency":

@@ -26,13 +26,16 @@ import (
 )
 
 type parquetRecord struct {
-	Key      string `parquet:"key"`
-	URL      string `parquet:"url"`
-	Spider   string `parquet:"spider"`
-	Scope    string `parquet:"scope"`
-	Egress   string `parquet:"egress"`
-	BodyHash string `parquet:"body_hash"`
-	Fields   string `parquet:"fields,json"`
+	Status     string `parquet:"status"`
+	Change     string `parquet:"change"`
+	Provenance string `parquet:"provenance,json"`
+	Key        string `parquet:"key"`
+	URL        string `parquet:"url"`
+	Spider     string `parquet:"spider"`
+	Scope      string `parquet:"scope"`
+	Egress     string `parquet:"egress"`
+	BodyHash   string `parquet:"body_hash"`
+	Fields     string `parquet:"fields,json"`
 }
 
 func Snapshot(ctx context.Context, db *store.DB, w io.Writer, format string) error {
@@ -48,7 +51,11 @@ func Snapshot(ctx context.Context, db *store.DB, w io.Writer, format string) err
 		if e != nil {
 			return e
 		}
-		_, e = writer.Write([]parquetRecord{{r.Key, r.URL, r.Spider, r.Scope, r.Egress, r.BodyHash, string(data)}})
+		evidence, err := json.Marshal(r.Provenance)
+		if err != nil {
+			return err
+		}
+		_, e = writer.Write([]parquetRecord{{r.Status, r.Change, string(evidence), r.Key, r.URL, r.Spider, r.Scope, r.Egress, r.BodyHash, string(data)}})
 		return e
 	})
 	if e != nil {

@@ -28,6 +28,7 @@ type Ledger interface {
 type host struct {
 	mu            sync.Mutex
 	group         *robotstxt.Group
+	sitemaps      []string
 	expires       time.Time
 	policyErr     error
 	policyURL     string
@@ -229,10 +230,19 @@ func (g *Gateway) Fetch(ctx context.Context, r sdk.Request) (sdk.Response, error
 		var res sdk.Response
 		if e == nil {
 			if h.group != nil && !h.group.Test(u.RequestURI()) {
-				e = sdk.ErrRobotsDisallowed
+				e = policyError(origin, 0, "disallowed", "The published crawl rules exclude this path", "Respect the current crawl policy.", sdk.ErrRobotsDisallowed)
 			}
 		}
-		if ae := g.ledger.Audit(ctx, "robots", raw, map[string]any{"allowed": e == nil, "attempt": attempt + 1}); ae != nil {
+		decision := map[string]any{"allowed": e == nil, "attempt": attempt + 1}
+		var failure *PolicyError
+		if errors.As(e, &failure) {
+			// Cached policy errors may be reused. Attach attempts to a copy.
+			issue := failure.Issue
+			issue.Attempts = attempt + 1
+			decision["issue"] = issue
+			e = &PolicyError{Issue: issue, cause: failure.cause}
+		}
+		if ae := g.ledger.Audit(ctx, "robots", raw, decision); ae != nil {
 			return res, ae
 		}
 		if e == nil {
@@ -258,4 +268,12 @@ func ValidatePublic(r sdk.Request, res sdk.Response) (datascope.Decision, error)
 		return d, fmt.Errorf("%w: %s (%s)", sdk.ErrDataScope, d.Class, d.Reason)
 	}
 	return d, nil
+}
+
+// Sitemaps returns published references from the policy already read for this origin.
+func (g *Gateway) Sitemaps(raw string) []string {
+	h := g.getHost(frontier.Origin(raw))
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]string(nil), h.sitemaps...)
 }

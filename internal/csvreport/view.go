@@ -30,7 +30,7 @@ var script string
 
 var page = template.Must(template.New("viewer").Parse(layout))
 
-func generate(ctx context.Context, input, name, output string, assets fs.FS) error {
+func generate(ctx context.Context, input, name, output string, assets fs.FS, report any) error {
 	file, err := os.Open(input)
 	if err != nil {
 		return err
@@ -58,12 +58,13 @@ func generate(ctx context.Context, input, name, output string, assets fs.FS) err
 	return writeFile(output, func(w io.Writer) error {
 		buf := bufio.NewWriter(w)
 		args := struct {
+			Report            any
 			Title, File, Link string
 			Logo              template.URL
 			Styles            template.CSS
 			Header            []string
 		}{
-			Title: title, File: name, Link: "./" + url.PathEscape(name),
+			Report: report, Title: title, File: name, Link: "./" + url.PathEscape(name),
 			Logo:   template.URL("data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(logo)),
 			Styles: template.CSS(css), Header: header,
 		}
