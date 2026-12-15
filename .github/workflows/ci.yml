@@ -19,6 +19,8 @@ jobs:
           go-version-file: go.mod
       - run: make lint test
       - run: make browser
+        env:
+          CHROME_BIN: /usr/bin/google-chrome
       - run: go test -count=1 ./internal/core ./internal/store
         env:
           STILETTO_TEST_POSTGRES: postgres://postgres:fixture@127.0.0.1:5432/postgres?sslmode=disable

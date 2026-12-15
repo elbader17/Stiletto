@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -40,6 +41,9 @@ func (p *Pool) Close() {
 func (p *Pool) start() {
 	p.once.Do(func() {
 		opts := append([]chromedp.ExecAllocatorOption{}, chromedp.DefaultExecAllocatorOptions[:]...)
+		if path := os.Getenv("CHROME_BIN"); path != "" {
+			opts = append(opts, chromedp.ExecPath(path))
+		}
 		opts = append(opts, chromedp.ProxyServer("http://127.0.0.1:1"), chromedp.Flag("proxy-bypass-list", "<-loopback>"), chromedp.Flag("force-webrtc-ip-handling-policy", "disable_non_proxied_udp"), chromedp.Flag("disable-quic", true))
 		alloc, stop := chromedp.NewExecAllocator(p.parent, opts...)
 		browser, end := chromedp.NewContext(alloc)

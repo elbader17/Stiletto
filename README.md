@@ -138,7 +138,7 @@ The JSON summary reports pages processed, records written, changes, and queue st
 
 ## Rendering and access
 
-Set `render: true` to use Chromium and `wait_for` to wait for a CSS selector. The browser receives the public document and same-origin resources declared by `script[src]` or `link[href]`. A source page can declare a JavaScript data dependency with `<link rel="preload" as="fetch" href="…">`. The gateway enforces scope, robots rules, request budgets, and access classification on each resource. Each page can load up to 32 resources and uses the configured timeout and size limits.
+Set `render: true` to use Chromium and `wait_for` to wait for a CSS selector. To select a specific Chrome or Chromium executable, set `CHROME_BIN` to its path. The browser receives the public document and same-origin resources declared by `script[src]` or `link[href]`. A source page can declare a JavaScript data dependency with `<link rel="preload" as="fetch" href="…">`. The gateway enforces scope, robots rules, request budgets, and access classification on each resource. Each page can load up to 32 resources and uses the configured timeout and size limits.
 
 Set `screenshot: true` to archive a PNG of the public page. Use `stiletto screenshot SPEC --url URL` to export the screenshot and `stiletto raw SPEC --url URL` to export the original response.
 
