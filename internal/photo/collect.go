@@ -14,9 +14,12 @@ import (
 	"mime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	_ "golang.org/x/image/webp"
+	"golang.org/x/sync/errgroup"
+	"golang.org/x/sync/semaphore"
 
 	"stiletto/internal/datascope"
 	"stiletto/internal/extract"
@@ -107,26 +110,13 @@ func Collect(ctx context.Context, s spec.Spec, db *store.DB, g *politeness.Gatew
 		return stats, err
 	}
 	stats.Found = len(urlsInOrder)
-	attempted := 0
-	for _, u := range urlsInOrder {
-		if err := ctx.Err(); err != nil {
-			return stats, err
+	var mu sync.Mutex
+	record := func(ctx context.Context, u string, d decision) error {
+		if err := db.Audit(ctx, "image", u, d); err != nil {
+			return err
 		}
-		var d decision
-		switch {
-		case !eligible[u]:
-			d = decision{Outcome: "restricted", Reason: "Page prohibits image indexing"}
-		case !allowed.Allows(u):
-			d = decision{Outcome: "restricted", Reason: "Outside spider scope"}
-		case attempted >= o.Limit:
-			d = decision{Outcome: "limited", Reason: "Image collection limit reached"}
-		default:
-			attempted++
-			d, err = collectOne(ctx, s, db, g, u, fresh)
-			if err != nil {
-				return stats, err
-			}
-		}
+		mu.Lock()
+		defer mu.Unlock()
 		switch d.Outcome {
 		case "downloaded":
 			stats.Downloaded++
@@ -146,20 +136,90 @@ func Collect(ctx context.Context, s spec.Spec, db *store.DB, g *politeness.Gatew
 			stats.Skipped++
 			stats.Reasons[d.Reason]++
 		}
-		if err := db.Audit(ctx, "image", u, d); err != nil {
+		return nil
+	}
+
+	// Reserve the image limit in catalog order before any requests start.
+	// Group by origin so a slow host cannot occupy every worker.
+	byOrigin := map[string][]string{}
+	var origins []string
+	attempted := 0
+	workers := imageWorkers(s)
+	for _, u := range urlsInOrder {
+		if err := ctx.Err(); err != nil {
 			return stats, err
 		}
+		var d decision
+		switch {
+		case !eligible[u]:
+			d = decision{Outcome: "restricted", Reason: "Page prohibits image indexing"}
+		case !allowed.Allows(u):
+			d = decision{Outcome: "restricted", Reason: "Outside spider scope"}
+		case attempted >= o.Limit:
+			d = decision{Outcome: "limited", Reason: "Image collection limit reached"}
+		default:
+			attempted++
+			origin := ""
+			if workers > 1 {
+				origin = frontier.Origin(u)
+			}
+			if len(byOrigin[origin]) == 0 {
+				origins = append(origins, origin)
+			}
+			byOrigin[origin] = append(byOrigin[origin], u)
+			continue
+		}
+		if err := record(ctx, u, d); err != nil {
+			return stats, err
+		}
+	}
+
+	pixels := semaphore.NewWeighted(maxPixels)
+	group, workCtx := errgroup.WithContext(ctx)
+	group.SetLimit(workers)
+	for _, origin := range origins {
+		if workCtx.Err() != nil {
+			break
+		}
+		group.Go(func() error {
+			for _, u := range byOrigin[origin] {
+				if err := workCtx.Err(); err != nil {
+					return err
+				}
+				d, err := collectOne(workCtx, s, db, g, u, fresh, pixels)
+				if err != nil {
+					return err
+				}
+				if err := record(workCtx, u, d); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	}
+	if err := group.Wait(); err != nil {
+		return stats, err
 	}
 	return stats, db.Audit(ctx, "image_summary", "", stats)
 }
 
-func collectOne(ctx context.Context, s spec.Spec, db *store.DB, g *politeness.Gateway, u string, fresh bool) (decision, error) {
-	cached, e := db.Photo(ctx, u)
+const maxPixels = 24_000_000
+
+// Budget the encoded responses separately from full-resolution decodes.
+// One allowed image may exceed the target, in which case it runs alone.
+func imageWorkers(s spec.Spec) int {
+	perImage := min(s.Limits.Bytes, s.Assets.Images.ByteLimit())
+	return max(1, min(s.Limits.Workers, int((32<<20)/max(1, perImage))))
+}
+
+func collectOne(ctx context.Context, s spec.Spec, db *store.DB, g *politeness.Gateway, u string, fresh bool, pixels *semaphore.Weighted) (decision, error) {
+	cachedAt, e := db.PhotoTime(ctx, u)
+	cached := e == nil
 	if e != nil && !errors.Is(e, sql.ErrNoRows) {
 		return decision{}, e
 	}
 	ttl := s.TTL("images")
-	if e == nil && ((ttl == 0 && !fresh) || (ttl > 0 && time.Since(time.UnixMilli(cached.Time)) < ttl)) {
+	if cached && ((ttl == 0 && !fresh) || (ttl > 0 && time.Since(time.UnixMilli(cachedAt)) < ttl)) {
 		return decision{Outcome: "cached"}, nil
 	}
 	res, e := g.Fetch(ctx, sdk.Request{Task: sdk.Task{URL: u, Kind: "image"}, MaxBytes: s.Assets.Images.ByteLimit()})
@@ -190,11 +250,14 @@ func collectOne(ctx context.Context, s spec.Spec, db *store.DB, g *politeness.Ga
 			d.Reason = "Image exceeds byte limit"
 		}
 	} else {
-		format, d = validate(res, s.Assets.Images)
+		format, d = validate(ctx, res, s.Assets.Images, pixels)
+		if err := ctx.Err(); err != nil {
+			return decision{}, err
+		}
 	}
 	d.Status = res.Status
 	if d.Outcome != "downloaded" {
-		if cached.Digest != "" {
+		if cached {
 			return d, db.SavePhoto(ctx, u, "", nil)
 		}
 		return d, nil
@@ -202,7 +265,7 @@ func collectOne(ctx context.Context, s spec.Spec, db *store.DB, g *politeness.Ga
 	return d, db.SavePhoto(ctx, u, format, res.Body)
 }
 
-func validate(res sdk.Response, o spec.Images) (string, decision) {
+func validate(ctx context.Context, res sdk.Response, o spec.Images, pixels *semaphore.Weighted) (string, decision) {
 	d := datascope.Image(res.Status, res.Header, res.Body)
 	if d.Class != "Public" {
 		if d.Class == "Unknown" && d.Reason != "unspecified variation" {
@@ -230,11 +293,16 @@ func validate(res sdk.Response, o spec.Images) (string, decision) {
 		return "", decision{Outcome: "failed", Reason: "Image exceeds byte limit"}
 	case e != nil || ct != "image/"+format:
 		return "", decision{Outcome: "failed", Reason: "Invalid image or mismatched media type"}
-	case cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 24000000/cfg.Height:
+	case cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxPixels/cfg.Height:
 		return "", decision{Outcome: "failed", Reason: "Invalid image dimensions"}
 	case !slices.Contains(o.Formats, format):
 		return "", decision{Outcome: "failed", Reason: "Image format excluded by spider"}
 	}
+	size := int64(cfg.Width * cfg.Height)
+	if err := pixels.Acquire(ctx, size); err != nil {
+		return "", decision{Outcome: "failed", Reason: "Image validation canceled"}
+	}
+	defer pixels.Release(size)
 	if _, _, e = image.Decode(bytes.NewReader(res.Body)); e != nil {
 		return "", decision{Outcome: "failed", Reason: "Invalid image body"}
 	}

@@ -82,7 +82,7 @@ follow: 'a[rel="next"]'
 limits: {pages: 100, depth: 2, workers: 4, delay: 1s, timeout: 20s}
 ```
 
-Supply an operator contact that the site owner can reach. You can set it at runtime with `STILETTO_CONTACT`. The `pages` limit counts queue entries processed per invocation, including redirect hops and skipped entries. The `workers` limit controls how many origins can run concurrently. Each origin handles one request at a time and shares its budget across `robots.txt`, pages, and browser resources.
+Supply an operator contact that the site owner can reach. You can set it at runtime with `STILETTO_CONTACT`. The `pages` limit counts queue entries processed per invocation, including redirect hops and skipped entries. The `workers` limit controls how many origins can run concurrently. Each origin handles one request at a time and shares its budget across `robots.txt`, pages, browser resources, and image downloads.
 
 The optional `hosts` map configures each origin's minimum `delay`, the fraction of its advertised rate limit to use (`margin`, default 0.8), and minimum delays for path prefixes (`path_delays`). The engine honors `Crawl-delay`, `Retry-After`, and advertised quota windows.
 
@@ -157,6 +157,21 @@ bin/books --version
 ```
 
 The JSON summary reports pages processed, records written, changes, and queue status. Exit codes are `0` for success, `1` for an execution error, `2` for a partial result, and `3` for a blocked origin. If the spider's specification hash changes, use a new state database or explicitly start a fresh crawl. With the same hash, `--fresh` restarts traversal and uses available HTTP validators. With a different hash, it replaces that spider's checkpoint, page index, and records. Both operations preserve its audit history.
+
+## Extraction performance
+
+Both `stiletto run` and newly built spiders reuse `limits.workers` (default 4). Rebuild existing standalone binaries to pick up the new engine. Start with the default and measure your own workload before raising it.
+
+- Large HTML listings, JSON arrays selected by `json_items`, and CSV catalogs can use idle CPU capacity even when all data comes from one origin. The extractor shares up to `min(limits.workers, GOMAXPROCS)` slots across pages. Small batches run inline. Row order, generated keys, and the first validation error follow source order.
+- Image collection reserves the download limit in catalog order, then fetches from independent origins concurrently. It sizes concurrency for a 32 MiB target of encoded responses and limits simultaneous full decodes to 24 million pixels in total. A single permitted file can exceed the encoded target.
+- Offline replay streams pages in URL order and overlaps parsing with output. The number of pages in flight uses an 8 MiB target based on the configured page byte limit, with at least one page allowed. Parsed documents, records, and HTML reports require additional memory.
+
+Set `limits.workers` to 1 for serial processing. To reduce CPU parallelism for a particular run while keeping the same checkpoint, set `GOMAXPROCS` in the environment. You can compare extraction time and allocations on local fixtures with the included benchmark.
+
+```sh
+GOMAXPROCS=2 bin/books --state .stiletto/books.sqlite --from-archive > .stiletto/replay.jsonl
+go test ./internal/extract -run '^$' -bench BenchmarkCatalog -benchmem
+```
 
 ## Rendering and access
 

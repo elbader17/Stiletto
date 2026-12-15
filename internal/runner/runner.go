@@ -10,12 +10,14 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"stiletto/internal/photo"
+	"runtime"
 	"strings"
+	"sync"
 
 	"stiletto/internal/core"
 	"stiletto/internal/csvreport"
 	"stiletto/internal/extract"
+	"stiletto/internal/photo"
 	"stiletto/internal/spec"
 	"stiletto/internal/store"
 	"stiletto/pkg/sdk"
@@ -272,29 +274,73 @@ func replayRecords(ctx context.Context, s spec.Spec, db *store.DB, visit func(sd
 	if e != nil {
 		return e
 	}
-	urls, e := db.ArchiveURLs(ctx)
-	if e != nil {
-		return e
+	// Read the snapshot on one connection. Limit the number of pages waiting
+	// for the ordered writer and share extraction slots with row workers.
+	parallel := max(1, min(s.Limits.Workers, runtime.GOMAXPROCS(0), int((8<<20)/max(1, s.Limits.Bytes))))
+	type pageResult struct {
+		records []sdk.Record
+		err     error
 	}
-	for _, u := range urls {
-		if !s.Allowed().Allows(u) {
-			continue
+	process := func(ctx context.Context, p store.Page) pageResult {
+		r, err := x.ExtractContext(ctx, p.URL, p.Body, p.Media, p.Robots)
+		if err != nil {
+			return pageResult{err: fmt.Errorf("%s: %w", p.URL, err)}
 		}
-		p, e := db.Cached(ctx, u)
-		if e != nil {
-			return e
+		for i := range r.Records {
+			r.Records[i].BodyHash = p.Hash
+			r.Records[i].Egress = p.Egress
 		}
-		res, e := x.Extract(u, p.Body, p.Media, p.Robots)
-		if e != nil {
-			return fmt.Errorf("%s: %w", u, e)
-		}
-		for _, r := range res.Records {
-			r.BodyHash = p.Hash
-			r.Egress = p.Egress
-			if e = visit(r); e != nil {
-				return e
+		return pageResult{records: r.Records}
+	}
+	emit := func(r pageResult) error {
+		for _, record := range r.records {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := visit(record); err != nil {
+				return err
 			}
 		}
+		return r.err
 	}
-	return nil
+	if parallel == 1 {
+		return db.EachArchivedPage(ctx, s.Allowed(), func(p store.Page) error {
+			return emit(process(ctx, p))
+		})
+	}
+	workCtx, cancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	defer func() { cancel(); wg.Wait() }()
+	window := make([]chan pageResult, parallel)
+	for i := range window {
+		window[i] = make(chan pageResult, 1)
+	}
+	started, written := 0, 0
+	drain := func() error {
+		next := window[written%parallel]
+		written++
+		return emit(<-next)
+	}
+	err := db.EachArchivedPage(ctx, s.Allowed(), func(p store.Page) error {
+		out := window[started%parallel]
+		started++
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			out <- process(workCtx, p)
+		}()
+		if started-written == parallel {
+			return drain()
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for written < started {
+		if err := drain(); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
 }

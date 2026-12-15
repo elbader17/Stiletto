@@ -10,13 +10,22 @@ import (
 	"time"
 
 	"stiletto/internal/spec"
-	"stiletto/pkg/sdk"
 )
 
 // A keyed spider can observe one entity in multiple sources. Resolve these
 // observations once, after the frontier drains, independent of worker order.
-func (s *DB) Configure(cfg spec.Spec) { s.config = cfg }
-func (s *DB) staged() bool            { return s.config.Quality != nil || len(s.config.Key) > 0 }
+func (s *DB) Configure(cfg spec.Spec) {
+	s.config = cfg
+	entries := cfg.EntryPoints()
+	s.otherPriority = len(entries)
+	s.priority = make(map[string]int, len(entries))
+	for i, entry := range entries {
+		if _, ok := s.priority[entry.URL]; !ok {
+			s.priority[entry.URL] = i
+		}
+	}
+}
+func (s *DB) staged() bool { return s.config.Quality != nil || len(s.config.Key) > 0 }
 
 type QualityReport struct {
 	Quarantined bool               `json:"quarantined"`
@@ -43,7 +52,7 @@ func (s *DB) checkPage(ctx context.Context, tx *sql.Tx, o *Outcome) error {
 			o.Detail = "no records matched; check selectors or declare an empty result"
 		}
 	}
-	seen := map[string]bool{}
+	seen := make(map[string]bool, len(o.Records))
 	for _, r := range o.Records {
 		if seen[r.Key] {
 			o.Status = "invalid"
@@ -81,15 +90,17 @@ func (s *DB) saveCandidates(ctx context.Context, tx *sql.Tx, o *Outcome) (int, e
 	if o.Status != "done" {
 		return 0, s.mark(ctx, tx, u, "unverified")
 	}
-	priority := len(s.config.EntryPoints())
-	for i, t := range s.config.EntryPoints() {
-		if t.URL == u {
-			priority = i
-			break
-		}
+	priority := s.otherPriority
+	if rank, ok := s.priority[u]; ok {
+		priority = rank
 	}
 	ttl := s.config.TTL("catalog")
 	var records []candidate
+	staged := s.staged()
+	batch := insertBatch{width: 6, prefix: "INSERT INTO candidates(job,url,id,payload,fingerprint,priority) VALUES "}
+	if !staged {
+		records = make([]candidate, 0, len(o.Records))
+	}
 	for _, r := range o.Records {
 		b, err := json.Marshal(r)
 		if err != nil {
@@ -100,23 +111,31 @@ func (s *DB) saveCandidates(ctx context.Context, tx *sql.Tx, o *Outcome) (int, e
 			return 0, err
 		}
 		c := candidate{r.Key, r.URL, string(b), Hash(fields)}
-		for name := range r.Fields {
-			for _, key := range []string{name, name + "s"} {
-				if key == "images" {
-					continue
-				}
-				if d := s.config.TTL(key); d > 0 && (ttl == 0 || d < ttl) {
-					ttl = d
+		if len(s.config.Freshness) > 0 {
+			for name := range r.Fields {
+				for _, key := range []string{name, name + "s"} {
+					if key == "images" {
+						continue
+					}
+					if d := s.config.TTL(key); d > 0 && (ttl == 0 || d < ttl) {
+						ttl = d
+					}
 				}
 			}
 		}
-		if s.staged() {
-			if _, err = tx.ExecContext(ctx, "INSERT INTO candidates(job,url,id,payload,fingerprint,priority) VALUES($1,$2,$3,$4,$5,$6)", s.job, u, c.key, c.payload, c.hash, priority); err != nil {
-				return 0, err
+		if staged {
+			batch.args = append(batch.args, s.job, u, c.key, c.payload, c.hash, priority)
+			if len(batch.args) == batchRows*batch.width {
+				if err = batch.flush(ctx, tx, s.pg); err != nil {
+					return 0, err
+				}
 			}
 		} else {
 			records = append(records, c)
 		}
+	}
+	if err := batch.flush(ctx, tx, s.pg); err != nil {
+		return 0, err
 	}
 	if ttl > 0 {
 		if _, err := tx.ExecContext(ctx, "INSERT INTO schedule(job,url,due) VALUES($1,$2,$3) ON CONFLICT(job,url) DO UPDATE SET due=excluded.due", s.job, u, time.Now().Add(ttl).UnixMilli()); err != nil {
@@ -197,7 +216,13 @@ func (s *DB) apply(ctx context.Context, tx *sql.Tx, url string, records []candid
 		return 0, err
 	}
 	changes := 0
-	for _, r := range records {
+	rows := insertBatch{
+		width:  5,
+		prefix: "INSERT INTO records(job,id,url,payload,fingerprint) VALUES ",
+		suffix: " ON CONFLICT(job,id) DO UPDATE SET url=excluded.url,payload=excluded.payload,fingerprint=excluded.fingerprint",
+	}
+	events := insertBatch{width: 5, prefix: "INSERT INTO events(job,at,kind,url,details) VALUES "}
+	for i, r := range records {
 		old := previous[r.key]
 		delete(previous, r.key)
 		if old.hash != r.hash {
@@ -205,13 +230,21 @@ func (s *DB) apply(ctx context.Context, tx *sql.Tx, url string, records []candid
 			if old.hash == "" {
 				action = "added"
 			}
-			if err = s.log(ctx, tx, "change", r.url, map[string]string{"key": r.key, "action": action, "before": old.hash, "after": r.hash}); err != nil {
+			details, err := json.Marshal(map[string]string{"key": r.key, "action": action, "before": old.hash, "after": r.hash})
+			if err != nil {
 				return 0, err
 			}
+			events.args = append(events.args, s.job, time.Now().UTC().Format(time.RFC3339Nano), "change", r.url, string(details))
 			changes++
 		}
-		if _, err = tx.ExecContext(ctx, "INSERT INTO records(job,id,url,payload,fingerprint) VALUES($1,$2,$3,$4,$5) ON CONFLICT(job,id) DO UPDATE SET url=excluded.url,payload=excluded.payload,fingerprint=excluded.fingerprint", s.job, r.key, r.url, r.payload, r.hash); err != nil {
-			return 0, err
+		rows.args = append(rows.args, s.job, r.key, r.url, r.payload, r.hash)
+		if (i+1)%batchRows == 0 || i+1 == len(records) {
+			if err = events.flush(ctx, tx, s.pg); err != nil {
+				return 0, err
+			}
+			if err = rows.flush(ctx, tx, s.pg); err != nil {
+				return 0, err
+			}
 		}
 	}
 	for k, p := range previous {
@@ -266,7 +299,9 @@ func (s *DB) candidates(ctx context.Context, tx *sql.Tx, report *QualityReport) 
 		}
 		duplicate, conflict = false, false
 		records = append(records, c)
-		var r sdk.Record
+		var r struct {
+			Fields map[string]any `json:"fields"`
+		}
 		if err = json.Unmarshal([]byte(c.payload), &r); err != nil {
 			return nil, err
 		}

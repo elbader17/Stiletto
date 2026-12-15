@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -57,6 +58,7 @@ type Engine struct {
 	s       spec.Spec
 	db      *store.DB
 	x       *extract.Extractor
+	scope   frontier.Scope
 	gateway *politeness.Gateway
 	routes  *egress.Routes
 	browser *render.Pool
@@ -86,7 +88,7 @@ func Run(ctx context.Context, s spec.Spec, db *store.DB, opts Options) (Summary,
 	defer shutdown()
 	ctx, runSpan := tracer.Start(ctx, "crawl", trace.WithAttributes(attribute.String("spider", s.Name)))
 	defer runSpan.End()
-	engine := Engine{tracer: tracer, s: s, db: db, x: x, routes: client, browser: render.New(ctx)}
+	engine := Engine{tracer: tracer, s: s, db: db, x: x, scope: s.Allowed(), routes: client, browser: render.New(ctx)}
 	defer engine.browser.Close()
 	engine.gateway = politeness.New(s, sdk.Chain(client.Fetch, opts.Middleware...), db, client.ID(""), opts.Detectors...)
 	for _, decl := range s.API {
@@ -154,7 +156,8 @@ func (en *Engine) crawl(parent context.Context, limit int, sum *Summary) error {
 		err    error
 		origin string
 	}
-	ready := make(chan result, en.s.Limits.Workers)
+	capacity := min(en.s.Limits.Workers, len(en.scope), limit)
+	ready := make(chan result, capacity)
 	busy := map[string]bool{}
 	leases := map[string]func(){}
 	var workers sync.WaitGroup
@@ -166,7 +169,7 @@ func (en *Engine) crawl(parent context.Context, limit int, sum *Summary) error {
 		}
 	}()
 	for {
-		for len(busy) < en.s.Limits.Workers && sum.Processed+len(busy) < limit {
+		for len(busy) < capacity && sum.Processed+len(busy) < limit {
 			t, release, err := en.db.Claim(ctx, busy)
 			if errors.Is(err, sql.ErrNoRows) {
 				break
@@ -219,16 +222,19 @@ func (en *Engine) process(ctx context.Context, t sdk.Task) (store.Outcome, error
 	if entitled {
 		r.Header.Set("Authorization", "Bearer "+os.Getenv(access.BearerEnv))
 	}
-	cached, cacheErr := en.db.Cached(ctx, t.URL)
-	if cacheErr != nil && !errors.Is(cacheErr, sql.ErrNoRows) {
-		return o, cacheErr
-	}
-	if cacheErr == nil && !en.s.Render && !entitled {
-		if cached.Etag != "" {
-			r.Header.Set("If-None-Match", cached.Etag)
+	conditional := false
+	if !en.s.Render && !entitled {
+		etag, modified, err := en.db.Validators(ctx, t.URL)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return o, err
 		}
-		if cached.Modified != "" {
-			r.Header.Set("If-Modified-Since", cached.Modified)
+		if etag != "" {
+			r.Header.Set("If-None-Match", etag)
+			conditional = true
+		}
+		if modified != "" {
+			r.Header.Set("If-Modified-Since", modified)
+			conditional = true
 		}
 	}
 	fetchCtx, fetchSpan := en.tracer.Start(ctx, "fetch")
@@ -245,20 +251,24 @@ func (en *Engine) process(ctx context.Context, t sdk.Task) (store.Outcome, error
 		}
 		return outcomeError(o, e), ctx.Err()
 	}
-	d := datascope.Classify(res.Status, r.Header, res.Header, res.Body)
+	d, e := politeness.ValidatePublic(r, res)
 	if politeness.Redirect(res.Status) && d.Class == "Unknown" && d.Reason == "non-success status" {
 		next := res.Header.Get("Location")
 		u, err := frontier.Normalize(t.URL, next)
-		if next == "" || err != nil || u == t.URL || !en.s.Allowed().Allows(u) || t.Hops >= 8 {
+		if next == "" || err != nil || u == t.URL || !en.scope.Allows(u) || t.Hops >= 8 {
 			return outcomeError(o, fmt.Errorf("invalid or out-of-scope redirect")), nil
 		}
 		o.Status = "redirect"
 		o.Links = []sdk.Task{{URL: u, Depth: t.Depth, Parent: t.URL, Kind: t.Kind, Hops: t.Hops + 1}}
 		return o, nil
 	}
-	priorRawHash := ""
-	if res.Status == 304 && cacheErr == nil && d.Class == "Unknown" && d.Reason == "non-success status" {
-		priorRawHash = cached.RawHash
+	priorRawHash, priorHash := "", ""
+	if res.Status == 304 && conditional && d.Class == "Unknown" && d.Reason == "non-success status" {
+		cached, err := en.db.Cached(ctx, t.URL)
+		if err != nil {
+			return o, err
+		}
+		priorRawHash, priorHash = cached.RawHash, cached.Hash
 		res.Body = cached.Body
 		res.Status = 200
 		res.Header.Set("Content-Type", cached.Media)
@@ -271,8 +281,8 @@ func (en *Engine) process(ctx context.Context, t sdk.Task) (store.Outcome, error
 		if res.Header.Get("Last-Modified") == "" {
 			res.Header.Set("Last-Modified", cached.Modified)
 		}
+		d, e = politeness.ValidatePublic(r, res)
 	}
-	d, e = politeness.ValidatePublic(r, res)
 	// An entitlement applies only to this exact declared JSON API. Never traverse
 	// or archive its private representation, or forward its credential to a redirect.
 	if entitled && d.Class == "SessionScoped" && d.Reason == "credential-bearing request" && res.Status >= 200 && res.Status < 300 && strings.Contains(strings.ToLower(res.Header.Get("Content-Type")), "json") && json.Valid(res.Body) {
@@ -295,7 +305,7 @@ func (en *Engine) process(ctx context.Context, t sdk.Task) (store.Outcome, error
 	o.Status = "done"
 	o.Detail = d
 	if kind == "sitemap" || kind == "feed" {
-		if extract.Directives(robots)["nofollow"] || extract.Directives(robots)["none"] {
+		if rules := extract.Directives(robots); rules["nofollow"] || rules["none"] {
 			return o, nil
 		}
 		links, e := extract.Sources(kind, t.URL, res.Body)
@@ -313,26 +323,33 @@ func (en *Engine) process(ctx context.Context, t sdk.Task) (store.Outcome, error
 	var screenshot []byte
 	rawBody := res.Body
 	if ct == "text/html" || ct == "application/xhtml+xml" {
-		reader, e := charset.NewReader(bytes.NewReader(res.Body), media)
-		if e != nil {
-			return outcomeError(o, e), nil
-		}
-		res.Body, e = io.ReadAll(io.LimitReader(reader, en.s.Limits.Bytes+1))
-		if e != nil {
-			return outcomeError(o, e), nil
+		// A valid UTF-8 document can be parsed and archived from the
+		// transport buffer. Other encodings still need bounded decoding.
+		_, encoding, _ := charset.DetermineEncoding(res.Body, media)
+		if encoding != "utf-8" || !utf8.Valid(res.Body) || len(res.Body) == 0 {
+			reader, err := charset.NewReader(bytes.NewReader(res.Body), media)
+			if err != nil {
+				return outcomeError(o, err), nil
+			}
+			res.Body, err = io.ReadAll(io.LimitReader(reader, en.s.Limits.Bytes+1))
+			if err != nil {
+				return outcomeError(o, err), nil
+			}
 		}
 		if int64(len(res.Body)) > en.s.Limits.Bytes {
 			return outcomeError(o, fmt.Errorf("decoded document exceeds byte limit")), nil
 		}
 		media = "text/html; charset=utf-8"
 		res.Header.Set("Content-Type", media)
-		if en.s.Render {
+		if !bytes.Equal(rawBody, res.Body) {
 			if decoded, err := politeness.ValidatePublic(r, res); err != nil {
 				if e = en.db.Audit(ctx, "scope", t.URL, decoded); e != nil {
 					return o, e
 				}
 				return outcomeError(o, err), nil
 			}
+		}
+		if en.s.Render {
 			snap, err := en.browser.HTML(ctx, t.URL, res, en.gateway.Fetch, en.s.WaitFor, en.s.Limits.Timeout, en.s.Limits.Bytes, en.s.Screenshot)
 			e = err
 			res.Body = snap.DOM
@@ -347,33 +364,34 @@ func (en *Engine) process(ctx context.Context, t sdk.Task) (store.Outcome, error
 				}
 				return outcomeError(o, e), ctx.Err()
 			}
-		}
-		if en.s.Render {
 			if err := en.gateway.InspectRendered(ctx, t.URL, res); err != nil {
 				if errors.Is(err, store.ErrState) {
 					return o, err
 				}
 				return outcomeError(o, err), ctx.Err()
 			}
-		}
-		d, e = politeness.ValidatePublic(r, res)
-		if e != nil {
-			if ae := en.db.Audit(ctx, "scope", t.URL, d); ae != nil {
-				return o, ae
+			d, e = politeness.ValidatePublic(r, res)
+			if e != nil {
+				if ae := en.db.Audit(ctx, "scope", t.URL, d); ae != nil {
+					return o, ae
+				}
+				return outcomeError(o, e), nil
 			}
-			return outcomeError(o, e), nil
 		}
 	}
 	_, extractSpan := en.tracer.Start(ctx, "extract")
-	result, e := en.x.Extract(t.URL, res.Body, media, robots)
+	result, e := en.x.ExtractContext(ctx, t.URL, res.Body, media, robots)
 	extractSpan.End()
+	if ctx.Err() != nil {
+		return o, ctx.Err()
+	}
 	if e != nil && cdn {
 		return outcomeError(o, e), nil
 	}
 	hash := store.Hash(res.Body)
 	contentDirectives := extract.Directives(robots)
 	if !entitled && !contentDirectives["none"] && !contentDirectives["noindex"] && !contentDirectives["noarchive"] && !result.NoArchive && !strings.Contains(strings.ToLower(res.Header.Get("Cache-Control")), "no-store") {
-		o.Page = &store.Page{URL: t.URL, Media: media, Body: res.Body, Robots: robots, Etag: res.Header.Get("ETag"), Modified: res.Header.Get("Last-Modified"), Egress: en.routes.ID(t.URL), Hash: hash, Raw: rawBody, RawHash: priorRawHash, Screenshot: screenshot}
+		o.Page = &store.Page{URL: t.URL, Media: media, Body: res.Body, Robots: robots, Etag: res.Header.Get("ETag"), Modified: res.Header.Get("Last-Modified"), Egress: o.Egress, Hash: hash, Raw: rawBody, RawHash: priorRawHash, Revalidated: priorHash == hash, Screenshot: screenshot}
 	}
 	if e != nil {
 		o.Status = "invalid"
@@ -400,7 +418,7 @@ func (en *Engine) process(ctx context.Context, t sdk.Task) (store.Outcome, error
 		result.Records[i].Status = "verified"
 		result.Records[i].Scope = d.Class
 		result.Records[i].BodyHash = hash
-		result.Records[i].Egress = en.routes.ID(t.URL)
+		result.Records[i].Egress = o.Egress
 	}
 	o.Records = result.Records
 	if entitled {
@@ -431,7 +449,7 @@ func (en *Engine) children(t sdk.Task, links []sdk.Task) []sdk.Task {
 	var out []sdk.Task
 	for _, link := range links {
 		u, e := frontier.Normalize(t.URL, link.URL)
-		if e != nil || !en.s.Allowed().Allows(u) {
+		if e != nil || !en.scope.Allows(u) {
 			continue
 		}
 		link.URL = u

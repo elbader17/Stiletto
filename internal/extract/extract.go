@@ -3,12 +3,15 @@ package extract
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math"
 	"mime"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +21,7 @@ import (
 	"github.com/antchfx/htmlquery"
 	"github.com/antchfx/xpath"
 	"github.com/ohler55/ojg/jp"
+	"golang.org/x/net/html"
 	"stiletto/internal/frontier"
 	"stiletto/internal/spec"
 	"stiletto/pkg/sdk"
@@ -34,6 +38,7 @@ type field struct {
 	re       *regexp.Regexp
 }
 type Extractor struct {
+	slots                chan struct{}
 	s                    spec.Spec
 	fields               []field
 	items, follow, empty cascadia.Selector
@@ -42,7 +47,8 @@ type Extractor struct {
 }
 
 func Compile(s spec.Spec) (*Extractor, error) {
-	x := &Extractor{s: s}
+	workers := max(1, min(s.Limits.Workers, runtime.GOMAXPROCS(0)))
+	x := &Extractor{s: s, slots: make(chan struct{}, workers)}
 	var err error
 	if s.Items != "" && s.JSONItems != "" {
 		return nil, fmt.Errorf("items and json_items are mutually exclusive")
@@ -122,25 +128,36 @@ type Result struct {
 }
 
 func (x *Extractor) Extract(raw string, body []byte, media, robots string) (Result, error) {
+	return x.ExtractContext(context.Background(), raw, body, media, robots)
+}
+
+// ExtractContext limits parsing and record extraction across concurrent pages.
+func (x *Extractor) ExtractContext(ctx context.Context, raw string, body []byte, media, robots string) (Result, error) {
 	var result Result
+	select {
+	case <-ctx.Done():
+		return result, ctx.Err()
+	case x.slots <- struct{}{}:
+		defer func() { <-x.slots }()
+	}
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
 	var doc *goquery.Document
 	var rows []any
-	var selections []*goquery.Selection
+	var selections *goquery.Selection
 	var err error
 	base := raw
 	ct, _, _ := mime.ParseMediaType(media)
 	if ct == "text/csv" {
-		return x.extractCSV(raw, body, robots)
+		return x.extractCSV(ctx, raw, body, robots)
 	}
 	if ct == "application/json" || strings.HasSuffix(ct, "+json") {
 		var root any
 		dec := json.NewDecoder(bytes.NewReader(body))
 		dec.UseNumber()
-		if !json.Valid(body) {
+		if err := dec.Decode(&root); err != nil || len(bytes.Trim(body[dec.InputOffset():], " \t\n\r")) > 0 {
 			return result, fmt.Errorf("invalid JSON response")
-		}
-		if err := dec.Decode(&root); err != nil {
-			return result, err
 		}
 		if x.rows != nil {
 			rows = x.rows.Get(root)
@@ -159,9 +176,9 @@ func (x *Extractor) Extract(raw string, body []byte, media, robots string) (Resu
 		}
 		robots += "," + MetaRobots(doc)
 		if x.items == nil {
-			selections = []*goquery.Selection{doc.Selection}
+			selections = doc.Selection
 		} else {
-			doc.FindMatcher(x.items).Each(func(_ int, s *goquery.Selection) { selections = append(selections, s) })
+			selections = doc.FindMatcher(x.items)
 		}
 	}
 	directives := Directives(robots)
@@ -185,34 +202,39 @@ func (x *Extractor) Extract(raw string, body []byte, media, robots string) (Resu
 		result.Withdrawn = true
 		return result, nil
 	}
-	n := len(rows) + len(selections)
-	for i := 0; i < n; i++ {
-		var sel *goquery.Selection
-		var row any
-		if doc != nil {
-			sel = selections[i]
-		} else {
-			row = rows[i]
-		}
-		if err := x.appendRecord(&result, raw, base, i, sel, row, body); err != nil {
+	n := len(rows)
+	if selections != nil {
+		n = selections.Length()
+	}
+	for offset := 0; offset < n; offset += maxBatchRows {
+		err := x.batch(ctx, &result, min(maxBatchRows, n-offset), func(j int) (sdk.Record, error) {
+			i := offset + j
+			if selections != nil {
+				return x.record(raw, base, i, selections.Eq(i), nil, body)
+			}
+			return x.record(raw, base, i, nil, rows[i], body)
+		})
+		if err != nil {
 			return result, err
 		}
 	}
-	return result, nil
+	return result, ctx.Err()
 }
 
-func (x *Extractor) appendRecord(result *Result, raw, base string, i int, sel *goquery.Selection, row any, body []byte) error {
-	fields := map[string]any{}
-	evidence := map[string]sdk.Evidence{}
+func (x *Extractor) record(raw, base string, i int, sel *goquery.Selection, row any, body []byte) (sdk.Record, error) {
+	fields := make(map[string]any, len(x.fields))
+	evidence := make(map[string]sdk.Evidence, len(x.fields))
 	var entity any
 	if sel != nil && x.hasLD {
 		entity = x.entity(sel, body)
 	}
-	for _, f := range x.fields {
+	for j := range x.fields {
+		f := &x.fields[j]
 		var last error
-		for _, src := range f.sources {
+		for k := range f.sources {
+			src := &f.sources[k]
 			v := src.read(sel, row, body, entity)
-			if v == nil || strings.TrimSpace(fmt.Sprint(v)) == "" {
+			if v == nil || strings.TrimSpace(textValue(v)) == "" {
 				continue
 			}
 			value, err := convert(f.def.Type, v, base)
@@ -226,31 +248,31 @@ func (x *Extractor) appendRecord(result *Result, raw, base string, i int, sel *g
 		}
 		if _, ok := fields[f.name]; !ok {
 			if last != nil {
-				return fmt.Errorf("row %d field %s: %w", i+1, f.name, last)
+				return sdk.Record{}, fmt.Errorf("row %d field %s: %w", i+1, f.name, last)
 			}
 			if f.def.Required {
-				return fmt.Errorf("row %d: missing field %s", i+1, f.name)
+				return sdk.Record{}, fmt.Errorf("row %d: missing field %s", i+1, f.name)
 			}
 		}
 	}
 	if len(fields) == 0 {
-		return nil
+		return sdk.Record{}, nil
 	}
-	var parts []any
+	parts := make([]any, 0, len(x.s.Key))
 	if len(x.s.Key) == 0 {
 		parts = []any{raw, i}
 	} else {
 		for _, k := range x.s.Key {
 			v, ok := fields[k]
 			if !ok {
-				return fmt.Errorf("missing record key %s", k)
+				return sdk.Record{}, fmt.Errorf("missing record key %s", k)
 			}
 			parts = append(parts, v)
 		}
 	}
 	b, _ := json.Marshal(parts)
-	result.Records = append(result.Records, sdk.Record{Provenance: evidence, Key: fmt.Sprintf("%x", sha256.Sum256(b)), URL: raw, Fields: fields, Spider: x.s.Name, Scope: "Public"})
-	return nil
+	digest := sha256.Sum256(b)
+	return sdk.Record{Provenance: evidence, Key: hex.EncodeToString(digest[:]), URL: raw, Fields: fields, Spider: x.s.Name, Scope: "Public"}, nil
 }
 func MetaRobots(doc *goquery.Document) string {
 	var robots string
@@ -269,13 +291,14 @@ func Directives(value string) map[string]bool {
 	}
 	return m
 }
-func (f field) read(s *goquery.Selection, row any, body []byte, entity any) any {
+func (f *field) read(s *goquery.Selection, row any, body []byte, entity any) any {
 	switch {
 	case f.css != nil && s != nil:
-		a := s.FindMatcher(f.css).First()
-		if s.IsMatcher(f.css) {
-			a = s
+		node := f.css.MatchFirst(s.Nodes[0])
+		if node == nil {
+			return nil
 		}
+		a := goquery.Selection{Nodes: []*html.Node{node}}
 		if f.def.Attr != "" {
 			if f.def.Attr == "srcset" {
 				return bestCandidate(a.AttrOr("srcset", ""))
@@ -302,20 +325,18 @@ func (f field) read(s *goquery.Selection, row any, body []byte, entity any) any 
 		})
 		return content
 	case f.def.JSONLD != "" && entity != nil:
-		if a := f.query.Get(entity); len(a) > 0 {
-			return a[0]
-		}
+		return f.lookup(entity)
 	case f.def.JSONPath != "":
-		if a := f.query.Get(row); len(a) > 0 {
-			return a[0]
-		}
+		return f.lookup(row)
 	case f.re != nil:
-		sample := string(body)
+		var sample string
 		if s != nil {
 			sample = s.Text()
 		} else if row != nil {
 			b, _ := json.Marshal(row)
 			sample = string(b)
+		} else {
+			sample = string(body)
 		}
 		m := f.re.FindStringSubmatch(sample)
 		if len(m) > 1 {
@@ -327,8 +348,37 @@ func (f field) read(s *goquery.Selection, row any, body []byte, entity any) any 
 	}
 	return nil
 }
+
+// Direct JSON object fields are also the common CSV column lookup. Avoid
+// allocating the general JSONPath evaluator's stack for each cell.
+func (f *field) lookup(row any) any {
+	if len(f.query) == 2 {
+		if _, root := f.query[0].(jp.Root); root {
+			if key, ok := f.query[1].(jp.Child); ok {
+				if obj, ok := row.(map[string]any); ok {
+					return obj[string(key)]
+				}
+			}
+		}
+	}
+	if a := f.query.Get(row); len(a) > 0 {
+		return a[0]
+	}
+	return nil
+}
+
+func textValue(v any) string {
+	switch t := v.(type) {
+	case string:
+		return t
+	case json.Number:
+		return t.String()
+	default:
+		return fmt.Sprint(t)
+	}
+}
+
 func convert(kind string, v any, base string) (any, error) {
-	t := strings.Join(strings.Fields(fmt.Sprint(v)), " ")
 	switch kind {
 	case "url":
 		urls, err := imageURLs(v, base)
@@ -338,6 +388,9 @@ func convert(kind string, v any, base string) (any, error) {
 		return urls[0], nil
 	case "urls":
 		return imageURLs(v, base)
+	}
+	t := strings.Join(strings.Fields(textValue(v)), " ")
+	switch kind {
 	case "int":
 		return strconv.ParseInt(t, 10, 64)
 	case "number", "currency":

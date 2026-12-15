@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -35,15 +38,18 @@ func stateError(e error) error {
 }
 
 type DB struct {
-	read        *sql.Tx
-	db          *sql.DB
-	lease       *sql.Conn
-	lock        *os.File
-	job         string
-	pg          bool
-	shared      bool
-	config      spec.Spec
-	changesOnly bool
+	read          *sql.Tx
+	db            *sql.DB
+	lease         *sql.Conn
+	lock          *os.File
+	job           string
+	pg            bool
+	shared        bool
+	config        spec.Spec
+	priority      map[string]int
+	otherPriority int
+	compressor    atomic.Pointer[gzip.Writer]
+	changesOnly   bool
 }
 
 func Open(ctx context.Context, location, job string) (*DB, error) {
@@ -192,9 +198,21 @@ func (s *DB) log(ctx context.Context, q executor, kind, url string, details any)
 func (s *DB) Audit(ctx context.Context, kind, url string, details any) error {
 	return stateError(s.log(ctx, s.db, kind, url, details))
 }
-func (s *DB) add(ctx context.Context, tx *sql.Tx, t sdk.Task) error {
-	_, e := tx.ExecContext(ctx, "INSERT INTO tasks(job,url,depth,parent,kind,hops,origin,status) VALUES($1,$2,$3,$4,$5,$6,$7,'pending') ON CONFLICT(job,url) DO NOTHING", s.job, t.URL, t.Depth, t.Parent, t.Kind, t.Hops, frontier.Origin(t.URL))
-	return e
+func (s *DB) add(ctx context.Context, tx *sql.Tx, tasks []sdk.Task) error {
+	batch := insertBatch{
+		width:  8,
+		prefix: "INSERT INTO tasks(job,url,depth,parent,kind,hops,origin,status) VALUES ",
+		suffix: " ON CONFLICT(job,url) DO NOTHING",
+	}
+	for _, t := range tasks {
+		batch.args = append(batch.args, s.job, t.URL, t.Depth, t.Parent, t.Kind, t.Hops, frontier.Origin(t.URL), "pending")
+		if len(batch.args) == batchRows*batch.width {
+			if err := batch.flush(ctx, tx, s.pg); err != nil {
+				return err
+			}
+		}
+	}
+	return batch.flush(ctx, tx, s.pg)
 }
 func (s *DB) Start(ctx context.Context, hash string, seeds []sdk.Task, fresh bool) error {
 	tx, e := s.db.BeginTx(ctx, nil)
@@ -262,10 +280,8 @@ func (s *DB) Start(ctx context.Context, hash string, seeds []sdk.Task, fresh boo
 	if _, e = tx.ExecContext(ctx, "UPDATE tasks SET status='pending' WHERE job=$1 AND status IN ('retry','quarantined')", s.job); e != nil {
 		return e
 	}
-	for _, t := range seeds {
-		if e = s.add(ctx, tx, t); e != nil {
-			return e
-		}
+	if e = s.add(ctx, tx, seeds); e != nil {
+		return e
 	}
 	return tx.Commit()
 }
@@ -292,6 +308,14 @@ func (s *DB) Next(ctx context.Context, busy map[string]bool) (sdk.Task, error) {
 type Page struct {
 	URL, Media, Robots, Etag, Modified, Egress, Hash, RawHash string
 	Body, Raw, Screenshot                                     []byte
+	Revalidated                                               bool
+}
+
+// Validators avoids reading and decompressing the archive before a refresh.
+// The actual body is needed only if the server returns 304.
+func (s *DB) Validators(ctx context.Context, url string) (etag, modified string, err error) {
+	err = s.reader().QueryRowContext(ctx, "SELECT etag,modified FROM pages WHERE job=$1 AND url=$2", s.job, url).Scan(&etag, &modified)
+	return
 }
 
 func (s *DB) Cached(ctx context.Context, url string) (Page, error) {
@@ -301,13 +325,58 @@ func (s *DB) Cached(ctx context.Context, url string) (Page, error) {
 	if e != nil {
 		return p, e
 	}
-	r, e := gzip.NewReader(bytes.NewReader(blob))
-	if e != nil {
-		return p, e
-	}
-	defer r.Close()
-	p.Body, e = io.ReadAll(r)
+	p.Body, e = decompress(blob)
 	return p, e
+}
+
+type archiveReader struct {
+	source bytes.Reader
+	z      gzip.Reader
+}
+
+var readers = sync.Pool{New: func() any { return new(archiveReader) }}
+
+func decompress(blob []byte) ([]byte, error) {
+	r := readers.Get().(*archiveReader)
+	r.source.Reset(blob)
+	defer func() {
+		// Drop the SQL buffer before the cursor advances.
+		r.source.Reset(nil)
+		readers.Put(r)
+	}()
+	if err := r.z.Reset(&r.source); err != nil {
+		return nil, err
+	}
+	defer r.z.Close()
+	return io.ReadAll(&r.z)
+}
+
+// EachArchivedPage streams the snapshot in URL order with a single query.
+// The callback may retain the page after the cursor advances.
+func (s *DB) EachArchivedPage(ctx context.Context, scope frontier.Scope, visit func(Page) error) error {
+	rows, err := s.reader().QueryContext(ctx, "SELECT p.url,p.hash,p.media,p.robots,p.egress,b.body FROM pages p LEFT JOIN blobs b ON b.hash=p.hash WHERE p.job=$1 ORDER BY p.url", s.job)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var p Page
+		var blob sql.RawBytes
+		if err = rows.Scan(&p.URL, &p.Hash, &p.Media, &p.Robots, &p.Egress, &blob); err != nil {
+			return err
+		}
+		if !scope.Allows(p.URL) {
+			continue
+		}
+		p.Body, err = decompress(blob)
+		if err != nil {
+			return fmt.Errorf("%s: %w", p.URL, err)
+		}
+		if err = visit(p); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
 }
 
 type Outcome struct {
@@ -325,17 +394,34 @@ type Outcome struct {
 	Egress  string
 }
 
-func Hash(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
-func saveBlob(ctx context.Context, tx *sql.Tx, data []byte) (string, error) {
+func Hash(b []byte) string {
+	digest := sha256.Sum256(b)
+	return hex.EncodeToString(digest[:])
+}
+
+// Checkpoints normally have a single writer. Keep at most one idle
+// compressor per database and detach its output buffer before reuse.
+func (s *DB) saveBlob(ctx context.Context, tx *sql.Tx, data []byte, hash string) (string, error) {
 	var buf bytes.Buffer
-	w := gzip.NewWriter(&buf)
+	w := s.compressor.Swap(nil)
+	if w == nil {
+		w = gzip.NewWriter(&buf)
+	} else {
+		w.Reset(&buf)
+	}
+	defer func() {
+		buf = bytes.Buffer{}
+		s.compressor.Store(w)
+	}()
 	if _, e := w.Write(data); e != nil {
 		return "", e
 	}
 	if e := w.Close(); e != nil {
 		return "", e
 	}
-	hash := Hash(data)
+	if hash == "" {
+		hash = Hash(data)
+	}
 	_, e := tx.ExecContext(ctx, "INSERT INTO blobs(hash,body) VALUES($1,$2) ON CONFLICT(hash) DO NOTHING", hash, buf.Bytes())
 	return hash, e
 }
@@ -378,29 +464,30 @@ func (s *DB) Checkpoint(ctx context.Context, o *Outcome) (int, error) {
 	if _, e = tx.ExecContext(ctx, "UPDATE tasks SET status=$1 WHERE job=$2 AND url=$3", o.Status, s.job, o.Task.URL); e != nil {
 		return 0, e
 	}
-	for _, t := range o.Links {
-		if e = s.add(ctx, tx, t); e != nil {
-			return 0, e
-		}
+	if e = s.add(ctx, tx, o.Links); e != nil {
+		return 0, e
 	}
 	if o.Page != nil {
 		p := o.Page
-		bodyHash, e := saveBlob(ctx, tx, p.Body)
-		if e != nil {
-			return 0, e
+		bodyHash := p.Hash
+		if !p.Revalidated || bodyHash == "" {
+			bodyHash, e = s.saveBlob(ctx, tx, p.Body, bodyHash)
+			if e != nil {
+				return 0, e
+			}
 		}
 		rawHash := bodyHash
 		if p.RawHash != "" {
 			rawHash = p.RawHash
 		} else if p.Raw != nil && !bytes.Equal(p.Raw, p.Body) {
-			rawHash, e = saveBlob(ctx, tx, p.Raw)
+			rawHash, e = s.saveBlob(ctx, tx, p.Raw, "")
 			if e != nil {
 				return 0, e
 			}
 		}
 		screenHash := ""
 		if len(p.Screenshot) > 0 {
-			screenHash, e = saveBlob(ctx, tx, p.Screenshot)
+			screenHash, e = s.saveBlob(ctx, tx, p.Screenshot, "")
 			if e != nil {
 				return 0, e
 			}

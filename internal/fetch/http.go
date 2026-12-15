@@ -1,6 +1,7 @@
 package fetch
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -65,7 +66,17 @@ func (c *Client) Fetch(ctx context.Context, r sdk.Request) (sdk.Response, error)
 	if r.MaxBytes > 0 {
 		limit = min(limit, r.MaxBytes)
 	}
-	out.Body, e = io.ReadAll(io.LimitReader(res.Body, limit+1))
+	body := io.LimitReader(res.Body, limit+1)
+	if size := res.ContentLength; size > 512 && size <= limit && size <= 1<<20 {
+		// Reserve space for known small and medium responses. Keep the
+		// actual stream bounded independently of the advertised size.
+		var buf bytes.Buffer
+		buf.Grow(int(size) + bytes.MinRead)
+		_, e = buf.ReadFrom(body)
+		out.Body = buf.Bytes()
+	} else {
+		out.Body, e = io.ReadAll(body)
+	}
 	if e != nil {
 		return out, fmt.Errorf("%w: reading body: %w", sdk.ErrTransient, e)
 	}

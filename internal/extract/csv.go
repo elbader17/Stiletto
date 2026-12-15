@@ -2,15 +2,18 @@ package extract
 
 import (
 	"bytes"
+	"context"
 	"encoding/csv"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"unicode/utf8"
+
+	"stiletto/pkg/sdk"
 )
 
-func (x *Extractor) extractCSV(raw string, body []byte, robots string) (Result, error) {
+func (x *Extractor) extractCSV(ctx context.Context, raw string, body []byte, robots string) (Result, error) {
 	directives := Directives(robots)
 	result := Result{NoArchive: directives["noarchive"] || directives["noindex"] || directives["none"]}
 	result.NoImages = directives["noimageindex"]
@@ -41,20 +44,43 @@ func (x *Extractor) extractCSV(raw string, body []byte, robots string) (Result, 
 		}
 		row[key] = nil
 	}
+	// The CSV decoder reuses its cell slice. Copy values into a bounded
+	// window of reusable maps, then finish that window before refilling it.
 	reader.ReuseRecord = true
-	for i := 0; ; i++ {
-		cells, err := reader.Read()
-		if err == io.EOF {
+	size := max(1, min(512, 8192/len(header)))
+	if cap(x.slots) == 1 || size < 2*minRowsPerWorker {
+		size = 1
+	}
+	rows := []map[string]any{row}
+	for offset := 0; ; offset += size {
+		var readErr error
+		n := 0
+		for ; n < size; n++ {
+			if err := ctx.Err(); err != nil {
+				return result, err
+			}
+			var cells []string
+			cells, readErr = reader.Read()
+			if readErr != nil {
+				break
+			}
+			if n == len(rows) {
+				rows = append(rows, make(map[string]any, len(header)))
+			}
+			for col, key := range header {
+				rows[n][key] = cells[col]
+			}
+		}
+		if err := x.batch(ctx, &result, n, func(j int) (sdk.Record, error) {
+			return x.record(raw, raw, offset+j, nil, rows[j], nil)
+		}); err != nil {
+			return result, err
+		}
+		if readErr == io.EOF {
 			return result, nil
 		}
-		if err != nil {
-			return result, fmt.Errorf("CSV record %d: %w", i+1, err)
-		}
-		for col, key := range header {
-			row[key] = cells[col]
-		}
-		if err := x.appendRecord(&result, raw, raw, i, nil, row, nil); err != nil {
-			return result, err
+		if readErr != nil {
+			return result, fmt.Errorf("CSV record %d: %w", offset+n+1, readErr)
 		}
 	}
 }

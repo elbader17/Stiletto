@@ -17,6 +17,13 @@ type Photo struct {
 	Body   []byte
 }
 
+// PhotoTime checks freshness without loading the image bytes.
+func (s *DB) PhotoTime(ctx context.Context, url string) (int64, error) {
+	var ts int64
+	err := s.reader().QueryRowContext(ctx, "SELECT p.ts FROM photos p JOIN photo_data d ON d.digest=p.digest WHERE p.job=$1 AND p.url=$2", s.job, url).Scan(&ts)
+	return ts, err
+}
+
 func (s *DB) Photo(ctx context.Context, url string) (Photo, error) {
 	var p Photo
 	err := s.reader().QueryRowContext(ctx, "SELECT p.digest,p.format,p.ts,d.body FROM photos p JOIN photo_data d ON d.digest=p.digest WHERE p.job=$1 AND p.url=$2", s.job, url).Scan(&p.Digest, &p.Format, &p.Time, &p.Body)
