@@ -16,4 +16,4 @@ postgres:
 	./scripts/postgres-test.sh
 
 browser:
-	STILETTO_TEST_BROWSER=1 go test -count=1 ./internal/core -run TestBrowserResourcesUseSharedGateway
+	STILETTO_TEST_BROWSER=1 go test -count=1 ./internal/core ./internal/csvreport -run '^TestBrowser'

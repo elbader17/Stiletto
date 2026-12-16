@@ -9,51 +9,121 @@
   <style>:root { --brand-image: url("{{.Logo}}"); } {{.Styles}}</style>
 </head>
 <body>
+  <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" class="symbols" aria-hidden="true">
+    <symbol id="i-table" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M3 14.5h18M10 9v11"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 4v16h16M9 15V9m5 6V4m5 11v-4"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><path d="M3 5v5h5M3.5 10a9 9 0 1 1 1 7M12 7v5l3 2"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13.5a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2m3 5a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="m3 17 5-5 3 3 5-6 5 6"/><circle cx="8" cy="8" r="1.5"/></symbol>
+    <symbol id="i-columns" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16m6-16v16"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15.5 15.5 5 5"/></symbol>
+    <symbol id="i-filter" viewBox="0 0 24 24"><path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></symbol>
+    <symbol id="i-order" viewBox="0 0 24 24"><path d="M7 4v16m-4-4 4 4 4-4m6 4V4m-4 4 4-4 4 4"/></symbol>
+    <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 20V4m-6 6 6-6 6 6"/></symbol>
+    <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-open" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M5 5l14 14M5 19 19 5"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+    <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 2 3 6.5 7 1-5 5 1 7-6-3.5-6 3.5 1-7-5-5 7-1z"/></symbol>
+  </svg>
   <header class="mast"><div class="frame mast-inner">
-    <div class="identity"><span class="wordmark" role="img" aria-label="Stiletto"></span><span class="viewer-label">Data viewer</span></div>
-    <a class="download" href="{{.Link}}" download="{{.File}}"><span aria-hidden="true">↓</span> Download CSV</a>
+    <div class="identity" role="img" aria-label="Stiletto"><span class="blade"></span><span class="wordmark"></span></div>
+    <nav id="views" aria-label="Report views">
+      <button data-view="records" aria-pressed="true"><svg><use href="#i-table"/></svg>Records</button>
+      <button data-view="gallery"><svg><use href="#i-grid"/></svg>Gallery</button>
+      <button data-view="overview"><svg><use href="#i-chart"/></svg>Overview</button>
+      <button data-view="changes"><svg><use href="#i-clock"/></svg>Changes</button>
+      <button data-view="sources"><svg><use href="#i-link"/></svg>Sources</button>
+    </nav>
+    <a class="download" href="{{.Link}}" download="{{.File}}" title="Download the complete CSV"><svg><use href="#i-download"/></svg>Download CSV</a>
   </div></header>
   <main class="frame">
-    <section class="hero" aria-labelledby="dataset-title">
-      <div class="hero-text"><h1 id="dataset-title">{{.Title}}</h1>
-        <div class="metrics"><span><strong id="total">0</strong> records</span><span><strong>{{len .Header}}</strong> columns</span></div>
+    <div class="top">
+      <div class="dataset">
+        <h1 id="dataset-title" title="{{.File}}">{{.Title}}</h1>
+        <div class="metrics">
+          <span><svg><use href="#i-table"/></svg><span id="total">0</span> <span id="noun">records</span></span>
+          <span><svg><use href="#i-columns"/></svg>{{len .Header}} {{if eq (len .Header) 1}}column{{else}}columns{{end}}</span>
+          <span id="photo-stat" hidden><svg><use href="#i-image"/></svg><span id="photo-count"></span> with photos</span>
+        </div>
       </div>
-      <div class="art" aria-hidden="true"><div class="orbit"></div><div class="blade"></div></div>
-    </section>
-    <nav id="views" aria-label="Report views">
-      <button type="button" data-view="overview">Overview</button>
-      <button type="button" data-view="records" aria-pressed="true">Records</button>
-      <button type="button" data-view="gallery">Gallery</button>
-      <button type="button" data-view="changes">Changes</button>
-      <button type="button" data-view="sources">Sources</button>
-    </nav>
+      <div class="tools" id="tools">
+        <label class="search"><svg><use href="#i-search"/></svg><input id="search" type="search" placeholder="Search all fields" aria-label="Search records" autocomplete="off" aria-keyshortcuts="/"><kbd>/</kbd></label>
+        <div class="picker">
+          <button class="control" id="filters" aria-expanded="false" aria-controls="filter-menu"><svg><use href="#i-filter"/></svg>Filters<span class="dot" hidden></span></button>
+          <div class="menu" id="filter-menu" hidden>
+            <label>Show<select id="filter" aria-label="Filter records">
+              <option value="">All records</option>
+              <option value="with">With photos</option>
+              <option value="missing">Missing photos</option>
+              <option value="changed">Changed records</option>
+              <option value="review">Needs review</option>
+            </select></label>
+            <label>Search in<select id="field"><option value="">All fields</option></select></label>
+            <button class="text-action" id="clear-filters">Clear search and filters</button>
+          </div>
+        </div>
+        <div class="picker" id="column-picker">
+          <button class="control" id="choose" aria-expanded="false" aria-controls="column-menu"><svg><use href="#i-columns"/></svg>Columns<span id="visible-count" hidden></span></button>
+          <div class="menu" id="column-menu" hidden>
+            <div class="menu-head"><strong>Visible columns</strong><button id="all" class="text-action">Show all</button></div>
+            <div id="choices"></div>
+            <button id="restore" class="text-action">Restore default columns</button>
+          </div>
+        </div>
+        <div class="picker" id="sort-picker">
+          <button class="control" id="order" aria-expanded="false" aria-controls="sort-menu"><svg><use href="#i-order"/></svg>Sort</button>
+          <div class="menu" id="sort-menu" hidden>
+            <label>Sort by<select id="sort-by"><option value="">CSV order</option></select></label>
+            <label>Direction<select id="direction"><option value="1">Ascending</option><option value="-1">Descending</option></select></label>
+          </div>
+        </div>
+      </div>
+    </div>
     <section id="insights" hidden></section>
-    <section id="data" class="data" aria-labelledby="records-title">
-      <div class="tools"><h2 id="records-title">Records</h2>
-        <select id="filter" aria-label="Filter records">
-          <option value="">All records</option>
-          <option value="with">With photos</option>
-          <option value="missing">Missing photos</option>
-          <option value="changed">Changed records</option>
-          <option value="review">Needs review</option>
-        </select>
-        <label class="search"><span aria-hidden="true"></span><input id="search" type="search" placeholder="Search records" aria-label="Search all fields" autocomplete="off"></label>
-      </div>
+    <section id="data" aria-labelledby="dataset-title">
       <div id="gallery" hidden></div>
       <div id="records" class="table-scroll" tabindex="0" role="region" aria-label="Exported records">
         <table><thead><tr id="columns"></tr></thead><tbody id="body"></tbody></table>
       </div>
-      <p class="empty" id="empty" hidden></p>
-      <div class="pager"><output id="range" aria-live="polite"></output>
-        <div class="pages"><button type="button" id="previous" aria-label="Previous page">‹</button><span id="page"></span><button type="button" id="next" aria-label="Next page">›</button></div>
+      <div class="empty" id="empty" hidden><p></p><button id="reset" class="text-action">Clear search and filters</button></div>
+      <div class="pager">
+        <output id="range" aria-live="polite"></output>
+        <div class="pages">
+          <label>Per page<select id="size"><option>10</option><option selected>20</option><option>50</option><option>100</option></select></label>
+          <button id="previous" class="icon" aria-label="Previous page"><svg class="back"><use href="#i-right"/></svg></button>
+          <span id="page"></span>
+          <button id="next" class="icon" aria-label="Next page"><svg><use href="#i-right"/></svg></button>
+        </div>
       </div>
     </section>
     <noscript>Enable JavaScript to browse the records, or use Download CSV.</noscript>
   </main>
+  <dialog id="detail" aria-labelledby="record-title">
+    <div class="dialog-head">
+      <span id="position"></span>
+      <button class="icon" id="prior-record" aria-label="Previous record"><svg class="back"><use href="#i-right"/></svg></button>
+      <button class="icon" id="next-record" aria-label="Next record"><svg><use href="#i-right"/></svg></button>
+      <button class="icon" id="dismiss" aria-label="Close record"><svg><use href="#i-close"/></svg></button>
+    </div>
+    <div id="record-scroll">
+      <h2 id="record-title"></h2>
+      <div id="record-pictures"></div>
+      <dl id="record-values"></dl>
+      <div id="copy-status" role="status"></div>
+    </div>
+  </dialog>
   <dialog id="preview" aria-labelledby="preview-title">
-    <div class="dialog-head"><h2 id="preview-title">Image preview</h2><button id="close" aria-label="Close image preview">×</button></div>
-    <img id="full-image" alt="">
-    <a id="original" target="_blank" rel="noopener noreferrer">Open original image ↗</a>
+    <div class="dialog-head"><h2 id="preview-title">Image preview</h2><button class="icon" id="close" aria-label="Close image preview"><svg><use href="#i-close"/></svg></button></div>
+    <div class="photo-stage">
+      <button class="icon" id="prior-image" aria-label="Previous image"><svg class="back"><use href="#i-right"/></svg></button>
+      <img id="full-image" alt=""><span id="image-error" hidden>Image unavailable</span>
+      <button class="icon" id="next-image" aria-label="Next image"><svg><use href="#i-right"/></svg></button>
+    </div>
+    <div class="dialog-foot"><span id="image-number"></span><a id="original" target="_blank" rel="noopener noreferrer">Open original image <svg><use href="#i-open"/></svg></a></div>
   </dialog>
   <script type="application/json" id="fields">{{.Header}}</script>
   <script type="application/json" id="report">{{.Report}}</script>

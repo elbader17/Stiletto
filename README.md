@@ -61,7 +61,14 @@ Give the output a `.csv` extension to write a CSV and an HTML viewer together. T
 bin/stiletto export examples/catalog.yaml --output exports/books.csv
 ```
 
-Open `books.html` directly in a browser to search all fields, sort columns, and browse records. The HTML embeds the data, styles, and Stiletto logo. Keep the CSV beside it to use **Download CSV**. To create both files at the end of a crawl, pass the same `--output exports/books.csv` to `stiletto run` or to a standalone spider. To build a viewer for an existing CSV, run `bin/stiletto view exports/books.csv`.
+Open `books.html` directly in a browser. The HTML embeds the data, styles, and Stiletto logo. Keep the CSV beside it for **Download CSV**, which always downloads the complete file in its original order.
+
+- Press `/` to search every field, including hidden columns. Use **Filters** to search a specific field or narrow the results to records with photos, changes, or review flags when available.
+- On desktop, **Columns** controls which fields appear in the table. Exports with more than nine fields initially show seven. Click a column heading to sort ascending, descending, then return to CSV order. Phones show a compact list with a separate **Sort** control.
+- Open a record to inspect or copy any original value. **Field source** shows the selector and observation time when the checkpoint includes that evidence.
+- Select a thumbnail to enlarge it. Use the left and right arrow keys to browse images or records and `Esc` to close the current view.
+
+To create both files at the end of a crawl, pass the same `--output exports/books.csv` to `stiletto run` or to a standalone spider. Use `bin/stiletto view exports/books.csv` to generate a viewer from a CSV alone. Use `export` with the original checkpoint to keep field sources, change history, and crawl diagnostics.
 
 To show photos, include an image field in your spider, for example `image_url: {css: 'img.cover', attr: src, type: url}` under `fields`. The viewer shows a clickable thumbnail for image URLs and supports galleries in an `images` column containing a JSON array of URLs. Remote photos load from their original host. For an offline export, keep the images alongside the CSV and use paths such as `./images/cover.jpg`.
 
