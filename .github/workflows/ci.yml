@@ -18,6 +18,10 @@ jobs:
         with:
           go-version-file: go.mod
       - run: make lint test
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test console/*.test.mjs
       - run: make browser
         env:
           CHROME_BIN: /usr/bin/google-chrome

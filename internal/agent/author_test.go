@@ -67,3 +67,36 @@ func TestRecordedAuthoringIsReproducible(t *testing.T) {
 		}
 	}
 }
+
+type tableProvider struct{ prompt string }
+
+func (p *tableProvider) Propose(_ context.Context, prompt string) (string, error) {
+	p.prompt = prompt
+	return `{"fields":{"sku":{"jsonpath":"$.sku","required":true},"price":{"jsonpath":"$.price","type":"number"}},"key":["sku"]}`, nil
+}
+
+func TestAuthorSavesTableFixtures(t *testing.T) {
+	for _, tc := range []struct{ media, ext, body string }{
+		{"text/csv", "csv", "sku,price\n001,12.50\n002,18\n"},
+		{"application/x-ndjson", "jsonl", `{"sku":"001","price":12.50}
+{"sku":"002","price":18}`},
+	} {
+		t.Run(tc.ext, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "books")
+			var preview bytes.Buffer
+			provider := &tableProvider{}
+			err := Author(context.Background(), provider, Options{
+				Name: "books", Seed: "https://example.invalid/books", Contact: "operator@example.invalid",
+				Description: "sku and price", Media: tc.media, Fixture: []byte(tc.body),
+				Directory: dir, Preview: &preview, Approve: true,
+			})
+			if err != nil || !strings.Contains(provider.prompt, "Omit items and json_items") || !strings.Contains(provider.prompt, "001") {
+				t.Fatal(err, provider.prompt)
+			}
+			b, err := os.ReadFile(filepath.Join(dir, "fixture."+tc.ext))
+			if err != nil || string(b) != tc.body || !strings.Contains(preview.String(), `"sku":"001"`) {
+				t.Fatal(err, preview.String())
+			}
+		})
+	}
+}

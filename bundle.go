@@ -3,5 +3,5 @@ package stiletto
 
 import "embed"
 
-//go:embed go.mod go.sum internal pkg stiletto-logo.jpeg
+//go:embed go.mod go.sum internal pkg schema stiletto-logo.jpeg
 var Sources embed.FS

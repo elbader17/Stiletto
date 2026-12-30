@@ -10,6 +10,59 @@ For worked examples of how to read a catalog from a CDN, select records from HTM
 
 The [catalog workflow](docs/catalog-workflow.md) covers source discovery, quality gates, field provenance, image bundles, incremental updates, and offline diagnostics. The [implementation roadmap](docs/roadmap.md) links each milestone to its tests.
 
+For a step-by-step walkthrough, see [Using Stiletto with an AI assistant](docs/ai-guide.md). For a browser interface, try the [local console with Byte](console/README.md).
+
+## Start with a sample or connect an assistant
+
+Run `make demo` for a local extraction, a two-page quality check and a sorted query. Once the Go dependencies are available this needs no server, model or credentials. The [assistant index](llms.txt) and [code map](AGENTS.md) are short entry points for other tools.
+
+```sh
+make build
+bin/stiletto tools --compact
+bin/stiletto tools preview --example | bin/stiletto call preview
+bin/stiletto plan examples/verified.yaml
+bin/stiletto verify examples/verified.yaml testdata/site/books.suite.json
+bin/stiletto compare examples/catalog.yaml examples/verified.yaml testdata/site/books.suite.json
+```
+
+The comparison should report two unchanged records. It compares extracted values by identity, so a selector can change while the record stays the same. Each page in a [suite](testdata/site/books.suite.json) has a URL, a relative fixture file or inline body, and optional expectations. Use `expect_count` for row counts or `expect` for ordered field assertions. Each expected row can name a subset of fields.
+
+Use `expect_links` to check the exact sequence of eligible URLs after scope, depth and duplicate checks. Supply up to 50 distinct absolute or page-relative references. An empty array checks that traversal would stop. This catches a broken next-page selector even if every page in the suite still yields the expected rows.
+
+### JSON and MCP tools
+
+`stiletto tools NAME` returns an input schema, an output schema and a runnable example. `stiletto call NAME` reads one JSON object on stdin. Its output is the same object as a successful MCP structured result. An error includes `error.code`, `error.message` and `error.hint`. The fully installed binary also includes the [spider schema](schema/spider.json).
+
+For [MCP over stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports), configure the host to start the binary with `mcp` as its argument. Replace the path with the absolute path to your build.
+
+```json
+{
+  "mcpServers": {
+    "stiletto": {"command": "/absolute/path/to/bin/stiletto", "args": ["mcp"]}
+  }
+}
+```
+
+| Task | Tool names | What to inspect |
+| --- | --- | --- |
+| Write a spider | `spider_schema`, `discover`, `plan` | Draft YAML, scope, limits, required variables and key |
+| Check proposed links | `check_scope` | Normalized URLs, scope and any supplied robots rules |
+| Test selectors | `preview`, `diagnose` | Typed records, field evidence, coverage, link decisions and a measured YAML candidate for `compare` |
+| Test a revision | `verify`, `compare` | Page failures, quality issues, lost keys and changed fields |
+| Analyze records | `profile`, `query` | Types, coverage, numeric statistics and filtered rows |
+
+These ten tools accept inline data only. A URL is context for a sample. No tool fetches it. Requests accept up to 4 MiB of JSON arguments, including up to 128 KiB per inline spec. Results are limited to 256 KiB. Use `limit` and `offset` to page through results. Returned content may include untrusted text from a document.
+
+The full `tools` index lists the work limits for inline extraction. A call can examine up to 20,000 candidate rows and 200,000 fields, with a 16 MiB budget for expanded values, evidence and URLs. Repeated probes and both sides of a comparison count toward the same limits. Use the native file commands for larger samples.
+
+To share a published snapshot, the operator can launch `stiletto mcp --catalog SPEC --state FILE.sqlite --fields title,price`. This enables `catalog_profile` and `catalog_query`. Omit `--fields` to share all declared fields. Each call opens a read-only snapshot matching the spec hash and returns only verified public records in scope. The model cannot choose a file, change the shared columns or initiate a crawl. Shared field values and selector evidence are visible to the client. Review them before connecting an external assistant.
+
+## Try the local console
+
+Run `go run ./console` from the repository root and open [http://127.0.0.1:7331](http://127.0.0.1:7331). Select **Try the example** to extract eight products from two local pages. Open a row to check the source of each field, or download the results as JSON or CSV.
+
+The [console guide](console/README.md) covers source discovery, optional AI providers, storage and access rules. For reproducible runs, save a spider and verify it against fixtures with the CLI.
+
 ## Run the local example
 
 Build on Linux with Go 1.23 or later. Python 3 serves the example site. Spiders that render JavaScript also need Chromium.
@@ -23,7 +76,7 @@ bin/stiletto dry-run examples/catalog.yaml testdata/site/catalog.html
 To try pagination, auditing, and checkpoint recovery, start the example site in one terminal.
 
 ```sh
-python3 -m http.server 8080 --bind 127.0.0.1 --directory testdata/site
+make serve
 ```
 
 In another terminal, run the catalog spider twice and replay its archive.
@@ -95,7 +148,9 @@ The optional `hosts` map configures each origin's minimum `delay`, the fraction 
 
 Each field takes CSS, XPath, JSONPath, JSON-LD, metadata (`meta`), a regular expression, or an ordered `sources` list. Use `attr` to extract an attribute and `json_items` to select rows from a JSON response. Field types are `string`, `int`, `number`, `currency`, `date`, `bool`, `url`, and `urls`. If a required field is missing, the engine records an error in the page's audit trail. A stable key such as an ISBN lets you track the same record across runs. The default key uses the page URL and row position.
 
-A spider can start from `seeds`, `feeds`, or `sitemaps`. Their exact origins define the default scope. Use `scope` to restrict path prefixes per origin. The engine normalizes and deduplicates links and checks redirect destinations. YAML and TOML accept the same fields. The CLI validates relationships between fields and compiles selectors. Editors can use the [spider schema](schema/spider.json).
+A spider can start from `seeds`, `feeds`, `sitemaps` or `cdn_sources`. Their exact origins define the default scope. Use `scope` to restrict path prefixes per origin. The engine normalizes and deduplicates links and checks redirect destinations. YAML and TOML accept the same fields. The CLI validates relationships between fields and compiles selectors. Editors can use the [spider schema](schema/spider.json).
+
+For a [paginated JSON API](examples/paged-api.yaml), set `json_items: '$.observations[*]'` and `json_next: '$.links.next'`. Both selectors run on the response root. The latter accepts one published URL, including a relative link. A missing, null, blank or self link ends pagination. Ambiguous or non-string values fail the page. Scope, depth, content directives, robots rules and the page budget still apply. Credentialed API responses never trigger traversal.
 
 When a publisher provides a paged feed, put its URL in `feeds`. Stiletto follows feed-level `rel="next"` links in Atom and `atom:link rel="next"` in an RSS channel. Relative links honor `xml:base`. Feed pages and entries share the spider's scope, depth limit, request budget, and robots checks. [Feed paging standard](https://www.rfc-editor.org/rfc/rfc5005.html#section-3)
 
@@ -121,6 +176,7 @@ key: [sku]
 | --- | --- | --- |
 | `csv` | UTF-8 `text/csv` with a header | Each row is an object keyed by column name. JSONPath selects fields, and relative image URLs resolve against the file URL. |
 | `json` | `application/json` or a `+json` media type | Use `json_items` to select records in an array, then JSONPath for each field. |
+| `jsonl` | `application/x-ndjson`, `application/ndjson` or `application/jsonl` | Each nonblank line is one UTF-8 JSON object. Apply JSONPath to its fields. Invalid lines fail the document. [Example](examples/jsonl.yaml) |
 | `feed` | RSS or Atom served as XML | Follows published entries and feed pagination. Field selectors apply to the linked articles. |
 
 By default, a CDN-only origin is scoped to the directories containing its declared sources. For a feed linking to articles on another host, list both the CDN directory and the publisher's article path under `scope`. Each origin has its own robots checks, limits, and persistent challenge handling. Source URLs appear in the records, and `audit` identifies requests to CDN sources by format.
@@ -129,17 +185,27 @@ With the local example server running, this command downloads the sample catalog
 
 ```sh
 bin/stiletto run examples/cdn-catalog.yaml --output exports/catalog.csv
+bin/stiletto run examples/jsonl.yaml
+bin/stiletto run examples/paged-api.yaml
 ```
 
 ## CLI commands
 
 | Command | Result |
 | --- | --- |
-| `discover URL --contact CONTACT --out DIR` | Inspect one public document, detect repeated rows, test selectors and report the sample count |
+| `tools [--compact]`, `tools NAME [--example]` | List the tool contracts or inspect a single tool |
+| `call NAME`, `mcp`, `schema` | Call a tool over stdin, start a stdio MCP server, or print the spider JSON Schema |
+| `plan SPEC` | Compile the spider and report its effective scope, limits, identity and warnings |
+| `preview SPEC FIXTURE [--url URL] [--format FORMAT]` | Inspect records, field coverage and link decisions without fetching |
+| `verify SPEC SUITE.json` | Apply page assertions and aggregate quality checks to local samples |
+| `compare SPEC CANDIDATE SUITE.json` | Compare identities, field values and coverage on the same samples |
+| `profile SPEC [--fixture FILE]` | Summarize a checkpoint or fixture, including numeric ranges and means |
+| `query SPEC [--fixture FILE] [--where JSON] [--select FIELDS] [--sort FIELD] [--desc]` | Filter and page through records, keeping field evidence |
+| `discover URL --contact CONTACT [--fixture FILE] [--out DIR]` | Inspect one document and return reusable YAML in `spec` with the sample count |
 | `diagnose SPEC [--fixture FILE] [--suggest FILE] [--ai]` | Check archived samples or a fixture and optionally save a reviewed selector proposal to a new path |
 | `export SPEC --changes-only` | Export additions, updates, and tombstones from the latest traversal |
 | `validate SPEC` | Validate the specification, scope, limits, and selectors |
-| `dry-run SPEC FIXTURE` | Extract records from a local HTML or JSON sample |
+| `dry-run SPEC FIXTURE` | Extract JSONL records from local HTML, JSON, JSON Lines or CSV |
 | `check SPEC FIXTURE EXPECTED` | Compare extracted records with the expected output |
 | `run SPEC --pages N` | Process up to N queue entries and checkpoint the remaining work |
 | `build SPEC --output bin/spider` | Build a static binary with the specification embedded |
@@ -156,6 +222,15 @@ bin/stiletto run examples/cdn-catalog.yaml --output exports/catalog.csv
 | `doctor` | Show the Go environment, storage backend, and detected browsers |
 
 Commands that read the checkpoint accept `--state`. The default SQLite database is `.stiletto/state.sqlite`. Set `STILETTO_STATE` to a PostgreSQL URL to use PostgreSQL. A standalone spider accepts the `run` flags as well as `--version` and `--from-archive`.
+
+`preview` and `query` accept `--offset N --limit N`, defaulting to ten rows, up to 100. Sorted queries retain only the first `offset + limit` rows and support offsets up to 10,000. Missing values sort last. Conditions in `--where` are combined with AND. Use `eq`, `ne`, case-insensitive `contains`, numeric `gt`, `gte`, `lt`, `lte` or `missing` and `present` without a value.
+
+```sh
+bin/stiletto query examples/jsonl.yaml --fixture testdata/site/publisher/books.jsonl \
+  --where '[{"field":"price","op":"gte","value":15}]' --sort price --desc --select title,price
+```
+
+Native `verify` and `compare` return exit 2 for failed checks and 1 for invalid input. With `call` or MCP check the result's `passed` flag separately from transport success. A failed extraction or a change to the key definition makes a comparison inconclusive (`comparable: false`). Valid rows can still be compared when an expected value differs. Review the affected keys and fields in `examples`. A fixture suite tests the supplied pages. It cannot prove that a live crawl is complete.
 
 ```sh
 bin/stiletto build examples/catalog.yaml --output bin/books
@@ -246,6 +321,7 @@ For OTLP/HTTP traces, set `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_T
 
 ```sh
 make lint test
+node --test console/*.test.mjs  # Tests Byte's previews, motion and rewards with Node.js 22+
 make browser     # Requires an installed Chromium browser
 make postgres    # Starts a disposable PostgreSQL instance with Docker
 make smoke       # Builds a spider, tests recovery after SIGKILL, and replays offline

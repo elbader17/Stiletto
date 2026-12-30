@@ -17,6 +17,7 @@ import (
 	"stiletto/internal/agent"
 	buildspider "stiletto/internal/build"
 	"stiletto/internal/csvreport"
+	"stiletto/internal/document"
 	"stiletto/internal/extract"
 	"stiletto/internal/fetch"
 	"stiletto/internal/politeness"
@@ -25,10 +26,26 @@ import (
 	"stiletto/internal/spec"
 	"stiletto/internal/store"
 	"stiletto/pkg/sdk"
+	"stiletto/schema"
 )
 
-const usage = `Stiletto 1.0 — resumable public-data crawls
+const usage = `Stiletto ` + runner.Version + ` — resumable public-data crawls
 
+Offline analysis
+  stiletto plan SPEC
+  stiletto preview SPEC FIXTURE [--url URL] [--format FORMAT] [--depth N] [--robots RULES] [--offset N] [--limit N]
+  stiletto verify SPEC SUITE.json
+  stiletto compare SPEC CANDIDATE SUITE.json
+  stiletto profile SPEC [--state PATH|DSN | --fixture FILE]
+  stiletto query SPEC [--state PATH|DSN | --fixture FILE] [--where JSON] [--select FIELDS] [--sort FIELD] [--desc] [--offset N] [--limit N]
+
+AI and automation
+  stiletto schema
+  stiletto tools [--compact | NAME [--example]]
+  stiletto call NAME < arguments.json
+  stiletto mcp [--catalog SPEC --state FILE.sqlite [--fields FIELDS]]
+
+Spiders and checkpoints
   stiletto discover URL --contact CONTACT [--out DIR] [--fixture FILE]
   stiletto diagnose SPEC [--state PATH|DSN] [--fixture FILE] [--suggest FILE] [--ai]
   stiletto validate SPEC
@@ -53,6 +70,14 @@ func Main(ctx context.Context, args []string, input io.Reader, out, stderr io.Wr
 	}
 	cmd := args[0]
 	switch cmd {
+	case "schema":
+		if len(args) != 1 {
+			return 1, fmt.Errorf("usage: stiletto schema")
+		}
+		_, e := io.WriteString(out, schema.Spider)
+		return 0, e
+	case "tools", "call", "mcp":
+		return toolsCommand(ctx, args, input, out)
 	case "version", "--version":
 		_, e := fmt.Fprintln(out, runner.Version)
 		return 0, e
@@ -78,7 +103,7 @@ func Main(ctx context.Context, args []string, input io.Reader, out, stderr io.Wr
 		return 0, diagnose(ctx, args[1:], out, stderr)
 	case "new":
 		return 0, author(ctx, args[1:], input, out, stderr)
-	case "run", "validate", "build", "dry-run", "check", "export", "replay", "diff", "audit", "scope", "coverage", "metrics", "notify", "publish", "raw", "screenshot":
+	case "run", "validate", "build", "dry-run", "check", "export", "replay", "diff", "audit", "scope", "coverage", "metrics", "notify", "publish", "raw", "screenshot", "plan", "preview", "verify", "compare", "profile", "query":
 	default:
 		return 1, fmt.Errorf("unknown command %q\n%s", cmd, usage)
 	}
@@ -103,6 +128,8 @@ func Main(ctx context.Context, args []string, input io.Reader, out, stderr io.Wr
 	f := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	f.SetOutput(stderr)
 	switch cmd {
+	case "plan", "preview", "verify", "compare", "profile", "query":
+		return analyze(ctx, cmd, s, x, args[2:], out, stderr)
 	case "validate":
 		if len(args) != 2 {
 			return 1, fmt.Errorf("usage: stiletto validate SPEC")
@@ -116,20 +143,11 @@ func Main(ctx context.Context, args []string, input io.Reader, out, stderr io.Wr
 		if e != nil {
 			return 1, e
 		}
-		u := firstURL(s)
-		fixtureMedia := media(args[2], b)
-		for _, source := range s.CDNSources {
-			if source.URL == u {
-				switch source.Format {
-				case "csv":
-					fixtureMedia = "text/csv"
-				case "json":
-					fixtureMedia = "application/json"
-				}
-				break
-			}
+		u, e := s.SampleURL("")
+		if e != nil {
+			return 1, e
 		}
-		result, e := x.Extract(u, b, fixtureMedia, "")
+		result, e := x.ExtractContext(ctx, u, b, fixtureMedia(s, u, args[2], b), "")
 		if e != nil {
 			return 1, e
 		}
@@ -265,25 +283,13 @@ func dbType(state string) string {
 	}
 	return "sqlite"
 }
-func firstURL(s spec.Spec) string {
-	for _, group := range [][]string{s.Seeds, s.Sitemaps, s.Feeds} {
-		if len(group) > 0 {
-			return group[0]
+func fixtureMedia(s spec.Spec, u, path string, b []byte) string {
+	for _, source := range s.CDNSources {
+		if source.URL == u && source.Format != "feed" {
+			return document.Media(source.Format)
 		}
 	}
-	if len(s.CDNSources) > 0 {
-		return s.CDNSources[0].URL
-	}
-	return ""
-}
-func media(path string, b []byte) string {
-	if strings.EqualFold(filepath.Ext(path), ".csv") {
-		return "text/csv"
-	}
-	if strings.EqualFold(filepath.Ext(path), ".json") || json.Valid(b) {
-		return "application/json"
-	}
-	return "text/html"
+	return document.Fixture(path, b)
 }
 func author(ctx context.Context, args []string, input io.Reader, out, stderr io.Writer) error {
 	f := flag.NewFlagSet("new", flag.ContinueOnError)
@@ -294,7 +300,7 @@ func author(ctx context.Context, args []string, input io.Reader, out, stderr io.
 	f.StringVar(&o.Contact, "contact", os.Getenv("STILETTO_CONTACT"), "operator contact")
 	f.StringVar(&o.Description, "describe", "", "fields to extract")
 	f.StringVar(&o.Directory, "out", "", "destination directory")
-	fixture := f.String("fixture", "", "local HTML or JSON sample")
+	fixture := f.String("fixture", "", "local HTML, JSON, JSON Lines or CSV sample")
 	recording := f.String("recording", "", "replay recorded model responses with a local fixture")
 	f.BoolVar(&o.Approve, "approve", false, "approve generated artifact non-interactively")
 	if e := f.Parse(args); e != nil {
@@ -325,7 +331,7 @@ func author(ctx context.Context, args []string, input io.Reader, out, stderr io.
 	}
 	if *fixture != "" {
 		o.Fixture, e = os.ReadFile(*fixture)
-		o.Media = media(*fixture, o.Fixture)
+		o.Media = document.Fixture(*fixture, o.Fixture)
 	} else {
 		o.Fixture, o.Media, e = sample(ctx, o)
 	}

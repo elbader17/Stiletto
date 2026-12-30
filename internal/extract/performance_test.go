@@ -16,6 +16,11 @@ func catalogFixture(kind string, count int) (spec.Spec, []byte, string) {
 	}}
 	var data strings.Builder
 	switch kind {
+	case "jsonl":
+		for i := 0; i < count; i++ {
+			fmt.Fprintf(&data, "{\"id\":%d,\"name\":\"Harbor Atlas\",\"price\":12.5}\n", i)
+		}
+		return s, []byte(data.String()), "application/x-ndjson"
 	case "json":
 		s.JSONItems = "$[*]"
 		data.WriteByte('[')
@@ -51,7 +56,7 @@ func catalogFixture(kind string, count int) (spec.Spec, []byte, string) {
 }
 
 func BenchmarkCatalog(b *testing.B) {
-	for _, kind := range []string{"html", "regex", "json", "csv"} {
+	for _, kind := range []string{"html", "regex", "json", "jsonl", "csv"} {
 		s, body, media := catalogFixture(kind, 1024)
 		for _, workers := range []int{1, 4} {
 			b.Run(fmt.Sprintf("%s/workers=%d", kind, workers), func(b *testing.B) {

@@ -7,6 +7,19 @@ import (
 
 const minimal = "version: 1\nname: test\ncontact: owner@example.invalid\nseeds: [https://example.invalid/a]\nfields: {x: {css: h1}}\n"
 
+func TestLegacyCheckpointHash(t *testing.T) {
+	// Captured from the v1 binary before JSON pagination was introduced.
+	const prior = "28598987f7a75290ac7c41004712314f18599bcb94f805c7c199f1ba07d0ae40"
+	s, err := Parse([]byte(minimal))
+	if err != nil || s.Hash() != prior {
+		t.Fatal("an unchanged v1 spider must resume its checkpoint", s.Hash(), err)
+	}
+	s.JSONNext = "$.links.next"
+	if s.Hash() == prior {
+		t.Fatal("new traversal behavior must change the checkpoint hash")
+	}
+}
+
 func TestRejectInvalidSpecs(t *testing.T) {
 	for _, tail := range []string{"unknown: value", "limits: {delay: 0s}", "limits: {workers: 0}", "key: [missing]", "scope: {'https://example.invalid': [/b]}", "---\nname: second", "api_access: {'https://example.invalid/private': {bearer_env: TOKEN, entitlement: x}}"} {
 		if _, e := Parse([]byte(minimal + tail)); e == nil {

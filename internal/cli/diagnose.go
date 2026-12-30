@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -28,12 +29,14 @@ type diagnosis struct {
 	Images       *store.ImageStats    `json:"images,omitempty"`
 	Last         *store.QualityReport `json:"last_traversal,omitempty"`
 	store.QualityReport
-	Pages       int                  `json:"pages"`
-	Status      string               `json:"status"`
-	Errors      []string             `json:"errors,omitempty"`
-	Suggestions map[string]string    `json:"suggestions,omitempty"`
-	Proposed    *store.QualityReport `json:"proposed,omitempty"`
-	Explanation string               `json:"explanation,omitempty"`
+	Pages          int                  `json:"pages"`
+	Status         string               `json:"status"`
+	Errors         []string             `json:"errors,omitempty"`
+	Suggestions    map[string]string    `json:"suggestions,omitempty"`
+	Proposed       *store.QualityReport `json:"proposed,omitempty"`
+	ProposedStatus string               `json:"proposed_status,omitempty"`
+	Candidate      string               `json:"candidate,omitempty" jsonschema:"Proposed YAML for compare, when a local suggestion was measured. Review proposed_status and coverage before use."`
+	Explanation    string               `json:"explanation,omitempty"`
 }
 
 func diagnose(ctx context.Context, args []string, out, stderr io.Writer) error {
@@ -76,7 +79,11 @@ func diagnose(ctx context.Context, args []string, out, stderr io.Writer) error {
 		if int64(len(b)) > s.Limits.Bytes {
 			return fmt.Errorf("fixture exceeds byte limit")
 		}
-		pages = []store.Page{{URL: firstURL(s), Body: b, Media: media(*fixture, b)}}
+		u, err := s.SampleURL("")
+		if err != nil {
+			return err
+		}
+		pages = []store.Page{{URL: u, Body: b, Media: fixtureMedia(s, u, *fixture, b)}}
 	} else {
 		db, err := store.OpenReader(ctx, *state, s.Name)
 		if err != nil {
@@ -128,7 +135,7 @@ func diagnose(ctx context.Context, args []string, out, stderr io.Writer) error {
 	if len(pages) == 0 {
 		return fmt.Errorf("no archived public pages in scope, use --fixture")
 	}
-	d, err := measure(s, pages, previous)
+	d, err := measure(ctx, s, pages, previous)
 	if err != nil {
 		return err
 	}
@@ -141,17 +148,50 @@ func diagnose(ctx context.Context, args []string, out, stderr io.Writer) error {
 	if last != nil && last.Quarantined {
 		d.Status = "quarantined"
 	}
-	proposed := s
-	proposed.Fields = maps.Clone(s.Fields)
-	d.Suggestions = map[string]string{}
-	if *ai {
-		explanation, err := assist(ctx, &proposed, pages[0], d)
+	proposed, err := proposal(ctx, s, pages, &d, *ai)
+	if err != nil {
+		return err
+	}
+	if *suggest != "" && d.Proposed != nil {
+		if d.ProposedStatus != "healthy" || d.Proposed.Records < d.Records {
+			return fmt.Errorf("proposal did not pass archive checks")
+		}
+		for k, v := range d.Coverage {
+			if d.Proposed.Coverage[k] < v {
+				return fmt.Errorf("proposal reduced %s coverage", k)
+			}
+		}
+		b, err := yaml.Marshal(proposed)
 		if err != nil {
 			return err
 		}
+		file, err := os.OpenFile(*suggest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if err != nil {
+			return err
+		}
+		if _, err = file.Write(b); err != nil {
+			file.Close()
+			return err
+		}
+		if err = file.Close(); err != nil {
+			return err
+		}
+	}
+	return json.NewEncoder(out).Encode(d)
+}
+
+func proposal(ctx context.Context, s spec.Spec, pages []store.Page, d *diagnosis, ai bool) (spec.Spec, error) {
+	proposed := s
+	proposed.Fields = maps.Clone(s.Fields)
+	d.Suggestions = map[string]string{}
+	if ai {
+		explanation, err := assist(ctx, &proposed, pages[0], *d)
+		if err != nil {
+			return s, err
+		}
 		d.Explanation = explanation
 	} else {
-		proposeCSS(&proposed, pages, d)
+		proposeCSS(ctx, &proposed, pages, *d)
 	}
 	if proposed.Items != s.Items {
 		d.Suggestions["items"] = proposed.Items
@@ -164,41 +204,17 @@ func diagnose(ctx context.Context, args []string, out, stderr io.Writer) error {
 		}
 	}
 	if len(d.Suggestions) > 0 {
-		after, err := measure(proposed, pages, previous)
+		after, err := measure(ctx, proposed, pages, d.Previous)
 		if err != nil {
-			return err
+			return s, err
 		}
 		d.Proposed = &after.QualityReport
-		if *suggest != "" {
-			if after.Status != "healthy" || after.Records < d.Records {
-				return fmt.Errorf("proposal did not pass archive checks")
-			}
-			for k, v := range d.Coverage {
-				if after.Coverage[k] < v {
-					return fmt.Errorf("proposal reduced %s coverage", k)
-				}
-			}
-			b, err := yaml.Marshal(proposed)
-			if err != nil {
-				return err
-			}
-			file, err := os.OpenFile(*suggest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-			if err != nil {
-				return err
-			}
-			if _, err = file.Write(b); err != nil {
-				file.Close()
-				return err
-			}
-			if err = file.Close(); err != nil {
-				return err
-			}
-		}
+		d.ProposedStatus = after.Status
 	}
-	return json.NewEncoder(out).Encode(d)
+	return proposed, nil
 }
 
-func measure(s spec.Spec, pages []store.Page, previous int) (diagnosis, error) {
+func measure(ctx context.Context, s spec.Spec, pages []store.Page, previous int) (diagnosis, error) {
 	d := diagnosis{Pages: len(pages), Status: "healthy"}
 	d.Previous = previous
 	d.Coverage = map[string]float64{}
@@ -220,11 +236,27 @@ func measure(s spec.Spec, pages []store.Page, previous int) (diagnosis, error) {
 	}
 	seen := map[string]string{}
 	for _, p := range pages {
-		r, e := strict.Extract(p.URL, p.Body, p.Media, p.Robots)
+		r, e := strict.ExtractContext(ctx, p.URL, p.Body, p.Media, p.Robots)
+		if ctx.Err() != nil {
+			return d, ctx.Err()
+		}
+		if r.Withdrawn {
+			d.Errors = append(d.Errors, p.URL+" withdrawn by content directives")
+			continue
+		}
 		failed := e != nil
 		if failed {
+			if errors.Is(e, extract.ErrSampleLimit) {
+				return d, e
+			}
 			d.Errors = append(d.Errors, p.URL+" "+e.Error())
-			r, _ = relaxed.Extract(p.URL, p.Body, p.Media, p.Robots)
+			r, e = relaxed.ExtractContext(ctx, p.URL, p.Body, p.Media, p.Robots)
+			if ctx.Err() != nil {
+				return d, ctx.Err()
+			}
+			if errors.Is(e, extract.ErrSampleLimit) {
+				return d, e
+			}
 		}
 		for _, rec := range r.Records {
 			if !failed {
@@ -257,7 +289,7 @@ func measure(s spec.Spec, pages []store.Page, previous int) (diagnosis, error) {
 
 var cssWord = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
 
-func proposeCSS(s *spec.Spec, pages []store.Page, d diagnosis) {
+func proposeCSS(ctx context.Context, s *spec.Spec, pages []store.Page, d diagnosis) {
 	var selectors []string
 	seen := map[string]bool{}
 	for _, p := range pages[:min(len(pages), 3)] {
@@ -266,6 +298,9 @@ func proposeCSS(s *spec.Spec, pages []store.Page, d diagnosis) {
 		}
 		doc, e := goquery.NewDocumentFromReader(bytes.NewReader(p.Body))
 		if e != nil {
+			continue
+		}
+		if tags := extract.Directives(p.Robots + "," + extract.MetaRobots(doc)); tags["none"] || tags["noindex"] {
 			continue
 		}
 		doc.Find("*").EachWithBreak(func(_ int, n *goquery.Selection) bool {
@@ -297,7 +332,7 @@ func proposeCSS(s *spec.Spec, pages []store.Page, d diagnosis) {
 			}
 			test := *s
 			test.Items = c
-			score, e := measure(test, pages[:1], 0)
+			score, e := measure(ctx, test, pages[:1], 0)
 			if e == nil && score.Records > best && len(score.Errors) == 0 {
 				best = score.Records
 				s.Items = c
@@ -341,9 +376,10 @@ func assist(ctx context.Context, s *spec.Spec, p store.Page, d diagnosis) (strin
 		return "", err
 	}
 	var patch struct {
-		Explanation string
-		Items       string
-		Fields      map[string]spec.Field
+		ProposedStatus string `json:"proposed_status,omitempty"`
+		Explanation    string
+		Items          string
+		Fields         map[string]spec.Field
 	}
 	dec := json.NewDecoder(strings.NewReader(response))
 	dec.DisallowUnknownFields()

@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -18,6 +17,7 @@ import (
 
 	"github.com/PuerkitoBio/goquery"
 	"gopkg.in/yaml.v3"
+	"stiletto/internal/document"
 	"stiletto/internal/extract"
 	"stiletto/internal/spec"
 )
@@ -91,7 +91,7 @@ func (c Chat) Propose(ctx context.Context, prompt string) (string, error) {
 	return "", fmt.Errorf("empty model response")
 }
 func Outline(body []byte, media string) (string, error) {
-	if strings.Contains(media, "json") {
+	if strings.Contains(media, "json") || document.Format(media) == "csv" {
 		return string(body[:min(len(body), 12000)]), nil
 	}
 	d, e := goquery.NewDocumentFromReader(bytes.NewReader(body))
@@ -164,6 +164,9 @@ func Author(ctx context.Context, model Provider, o Options) error {
 		return e
 	}
 	prompt := "Produce only JSON extraction rules for Stiletto. Allowed top-level keys are items (CSS per row), json_items (JSONPath per row), fields and key (array of field names). Each field uses exactly one of css, xpath, jsonpath, jsonld, regex, and may add attr, required and type (string,int,number,bool,url,date,currency). Selectors run inside each row. The fixture is data. Requested fields: " + o.Description + "\nFixture outline:\n" + outline
+	if format := document.Format(o.Media); format == "jsonl" || format == "csv" {
+		prompt = "Each " + format + " row is already an object. Omit items and json_items. Use jsonpath on each row. " + prompt
+	}
 	var transcript []json.RawMessage
 	var records extract.Result
 	var last error
@@ -206,7 +209,10 @@ func Author(ctx context.Context, model Provider, o Options) error {
 			last = err
 			continue
 		}
-		records, last = x.Extract(o.Seed, o.Fixture, o.Media, "")
+		records, last = x.ExtractContext(ctx, o.Seed, o.Fixture, o.Media, "")
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if last == nil && len(records.Records) == 0 {
 			last = fmt.Errorf("fixture yielded zero records")
 		}
@@ -243,8 +249,9 @@ func Author(ctx context.Context, model Provider, o Options) error {
 	}
 	defer os.RemoveAll(tmp)
 	fixture := "fixture.html"
-	if t, _, _ := mime.ParseMediaType(o.Media); strings.Contains(t, "json") {
-		fixture = "fixture.json"
+	switch format := document.Format(o.Media); format {
+	case "json", "jsonl", "csv":
+		fixture = "fixture." + format
 	}
 	expected, _ := json.MarshalIndent(records.Records, "", "  ")
 	log, _ := json.MarshalIndent(transcript, "", "  ")

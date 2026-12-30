@@ -4,7 +4,7 @@ Start with the smallest published source that contains the fields you need. A ca
 
 | What the publisher provides | Technique | Unit of extraction |
 | --- | --- | --- |
-| A downloadable catalog on a CDN | [Read the published file](#reading-a-published-catalog-from-a-cdn) | One CSV row or one selected JSON object |
+| A downloadable catalog on a CDN | [Read the published file](#reading-a-published-catalog-from-a-cdn) | One CSV row, JSON Lines object or selected JSON object |
 | Repeated cards, table rows, or a detail page | [Select HTML elements](#extracting-records-from-html) | One matched element or the entire document |
 | A JSON endpoint or structured product metadata in HTML | [Query structured data](#querying-json-and-json-ld) | One selected object or one page with matching metadata |
 | An XML sitemap, RSS feed, Atom feed, or next-page link | [Discover published URLs](#discovering-urls-and-following-pagination) | A queued URL whose response can supply records |
@@ -18,7 +18,7 @@ See the [catalog workflow](catalog-workflow.md) for executable examples of disco
 A content delivery network (CDN) distributes files from servers closer to readers. The publisher supplies the file and defines its contents. For scraping, the advantage comes from the **representation**. If a retailer publishes one CSV with a row per product, the spider can read the whole catalog without visiting a detail page for each SKU. A CDN that serves only photos can supply those photos, but a catalog or product page still has to establish which photo belongs to which item. [MDN glossary of content delivery networks](https://developer.mozilla.org/en-US/docs/Glossary/CDN)
 
 1. **Identify a published entry point.** Use the catalog link in the publisher's export page, feed directory, or integration documentation. Record the URL, format, and the identifier the publisher uses for each item. A link to a JPEG establishes the location of one asset. A link to a CSV with an `image` column can establish the association for every row.
-2. **Declare the URL and scope.** Put the file under `cdn_sources` with a `format` of `csv`, `json`, or `feed`. Stiletto queues that exact URL. By default, an origin used only for CDN sources is restricted to the declared files' directories. For a feed on one host that links to articles on another, explicitly list both origins and the intended path prefixes under `scope`.
+2. **Declare the URL and scope.** Put the file under `cdn_sources` with a `format` of `csv`, `json`, `jsonl` or `feed`. Stiletto queues that exact URL. By default, an origin used only for CDN sources is restricted to the declared files' directories. For a feed on one host that links to articles on another, explicitly list both origins and the intended path prefixes under `scope`.
 3. **Fetch and check the response.** The CDN origin has its own robots policy and request budget. Stiletto checks access, HTTP status, and the response media type before parsing. A URL ending in `.csv` that serves HTML cannot produce catalog rows. A confirmed challenge stops requests to that origin. CDN extraction depends on a publisher-provided data source and carries the same access checks as other entry points.
 4. **Map the file to records.** Use the publisher's SKU as a string field and list it under `key`. Keep leading zeros and variant suffixes. Use numeric conversion for quantities and prices when the file uses a compatible number format. The exported source URL is the catalog URL, so the pair of source URL and SKU identifies where to check a value.
 
@@ -26,6 +26,7 @@ A content delivery network (CDN) distributes files from servers closer to reader
 | --- | --- | --- |
 | `csv` | `text/csv` | Reads UTF-8, accepts an optional byte-order mark, and uses the first row as column names. Quoted commas are part of a field. Blank or duplicate headers and rows with the wrong number of cells cause an error. Each row is available to JSONPath as an object with string values. |
 | `json` | `application/json` or a media type ending in `+json` | Parses the document and applies `json_items` to select records. Each field's JSONPath is evaluated relative to the selected record. Without `json_items`, the root is one candidate record. |
+| `jsonl` | `application/jsonl`, `application/ndjson` or `application/x-ndjson` | Each nonblank line must be a UTF-8 JSON object. Omit `json_items`. A malformed line invalidates the whole document. [Two book records](../testdata/site/publisher/books.jsonl) |
 | `feed` | XML, RSS, Atom, or RDF/XML media types accepted by the feed reader | Extracts entry links and feed pagination. Field selectors run against the linked pages. The feed and those pages both count toward the traversal limits. |
 
 ### Run the CDN example locally
@@ -93,6 +94,8 @@ HTML tables need special care when one cell spans several rows. For example, a m
 
 ```sh
 bin/stiletto dry-run examples/api.yaml testdata/site/observations.json
+bin/stiletto preview examples/jsonl.yaml testdata/site/publisher/books.jsonl
+bin/stiletto verify examples/paged-api.yaml testdata/site/weather/weather.suite.json
 ```
 
 **JSON-LD** is structured data a publisher can embed in an HTML `script` element of type `application/ld+json`. For a product page with a top-level product object, these field rules read its identifier and an image supplied as a single URL. [JSON-LD in HTML](https://www.w3.org/TR/json-ld11/#embedding-json-ld-in-html-documents)
@@ -109,6 +112,8 @@ Inspect the actual script before choosing the path. If `image` is an array of UR
 For an API licensed to the operator, `api_access` ties a bearer token from an environment variable and a description of the entitlement to one exact seed URL. A successful eligible JSON response produces `OperatorEntitled` records. The engine extracts its fields, discards the private response body, and ends traversal at that response. [API configuration](../README.md#rendering-and-access)
 
 ## Discovering URLs and following pagination
+
+- **JSON pagination.** In the [weather example](../examples/paged-api.yaml), `json_next: '$.links.next'` reads the link once from the document root. The first page points to `second.json`. The second has no further page. The suite checks three stations across both responses. Choose a field containing a published URL. Stiletto resolves strings as URL references, so a bare cursor would be interpreted as a relative path.
 
 - **HTML pagination.** A `follow` selector such as `a[rel="next"]` reads the matching elements' `href` attributes. A relative link resolves against the page URL or its valid HTML `base`. In the book example, the first page supplies one book and a link to the second page. A depth limit of one allows that single hop. [Pagination example](../examples/catalog.yaml)
 - **Sitemaps.** Declare a publisher's XML URL under `sitemaps`. In a sitemap index, `sitemap/loc` identifies another sitemap. In a URL set, `url/loc` identifies a page to fetch. Each level consumes a hop. A sitemap's optional `lastmod` refers to the publisher's modification date. When producing an inventory of sitemap metadata, preserve that date separately from the retrieval date. Stiletto's sitemap entry point uses these documents for link discovery. [Sitemap protocol](https://www.sitemaps.org/protocol.html)
@@ -155,6 +160,8 @@ Open the extracted images beside the page. A publisher may store the product pho
 | Question after a run | Command | What to inspect |
 | --- | --- | --- |
 | Do my selectors read the right rows? | `dry-run SPEC FIXTURE` | Field values and keys against the known input |
+| Does the new spider preserve catalog data? | `compare SPEC CANDIDATE SUITE.json` | Whether extraction succeeded, lost keys, changed fields and coverage |
+| What is in the published snapshot? | `profile SPEC` and `query SPEC` | Coverage, statistics and filtered records with field evidence |
 | Did the spider reach this source? | `audit SPEC` | Robots decision, request kind, URL, HTTP status and checkpoint details |
 | Why was a successful response held? | `scope SPEC` | Access classification and reason, such as cookie negotiation |
 | Which visited sources were challenged or rate-limited? | `coverage SPEC` | Latest observed status, signal and suggested action for each visited URL |

@@ -1,0 +1,4 @@
+{
+  "observations": [{"station": "West", "temperature": 20}],
+  "links": {"next": null}
+}

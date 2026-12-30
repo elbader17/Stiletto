@@ -14,11 +14,8 @@ import (
 )
 
 func (x *Extractor) extractCSV(ctx context.Context, raw string, body []byte, robots string) (Result, error) {
-	directives := Directives(robots)
-	result := Result{NoArchive: directives["noarchive"] || directives["noindex"] || directives["none"]}
-	result.NoImages = directives["noimageindex"]
-	if directives["none"] || directives["noindex"] {
-		result.Withdrawn = true
+	result := contentRules(Directives(robots))
+	if result.Withdrawn {
 		return result, nil
 	}
 

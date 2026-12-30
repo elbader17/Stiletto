@@ -1,0 +1,12 @@
+version: 1
+name: book-lines
+contact: operator@example.invalid
+cdn_sources:
+  - url: http://127.0.0.1:8080/publisher/books.jsonl
+    format: jsonl
+fields:
+  isbn: {jsonpath: '$.isbn', required: true}
+  title: {jsonpath: '$.title', required: true}
+  price: {jsonpath: '$.price', type: number}
+key: [isbn]
+quality: {min_records: 2, required_coverage: {price: 100}}

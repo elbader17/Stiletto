@@ -6,6 +6,8 @@ import (
 	"mime"
 	"net/http"
 	"strings"
+
+	"stiletto/internal/document"
 )
 
 type Decision struct {
@@ -63,7 +65,7 @@ func classify(status int, request, h http.Header, body []byte, image bool) Decis
 		return Decision{"Unknown", "expected a supported image response"}
 	}
 	switch {
-	case ct == "text/html", ct == "text/plain", ct == "text/csv", ct == "text/xml", ct == "text/css", ct == "text/javascript", ct == "application/javascript", ct == "application/json", ct == "application/xml", strings.HasSuffix(ct, "+xml"), strings.HasSuffix(ct, "+json"):
+	case document.Format(ct) != "", ct == "text/plain", ct == "text/css", ct == "text/javascript", ct == "application/javascript", strings.HasSuffix(ct, "+xml"):
 		return Decision{"Public", "anonymous success with recognized content type"}
 	}
 	return Decision{"Unknown", "unrecognized content type"}

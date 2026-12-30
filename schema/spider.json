@@ -1,6 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Stiletto spider v1",
+  "description": "A declarative public-data spider. Choose entry points, row selectors and fields. Run stiletto plan to compile selectors and check scope, keys and limits before crawling.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -37,8 +38,19 @@
       "json_items"
     ]
   },
+  "if": {
+    "anyOf": [
+      {"required": ["wait_for"]},
+      {"required": ["screenshot"], "properties": {"screenshot": {"const": true}}}
+    ]
+  },
+  "then": {
+    "required": ["render"],
+    "properties": {"render": {"const": true}}
+  },
   "properties": {
     "name": {
+      "description": "Stable spider name used to identify its checkpoint.",
       "type": "string",
       "minLength": 1
     },
@@ -46,10 +58,12 @@
       "const": 1
     },
     "contact": {
+      "description": "Operator email or HTTPS contact page sent in the crawler identity.",
       "type": "string",
       "minLength": 1
     },
     "seeds": {
+      "description": "Page or API entry URLs. Each origin is in scope by default.",
       "type": "array",
       "minItems": 1,
       "items": {
@@ -59,6 +73,7 @@
       }
     },
     "feeds": {
+      "description": "RSS or Atom sources. Field selectors apply to the linked pages.",
       "type": "array",
       "minItems": 1,
       "items": {
@@ -68,6 +83,7 @@
       }
     },
     "sitemaps": {
+      "description": "Published XML sitemap or sitemap index URLs.",
       "type": "array",
       "minItems": 1,
       "items": {
@@ -77,6 +93,7 @@
       }
     },
     "cdn_sources": {
+      "description": "Published catalogs or feeds with a declared format. A CDN-only origin defaults to the containing directories.",
       "type": "array",
       "minItems": 1,
       "items": {
@@ -95,6 +112,7 @@
           "format": {
             "enum": [
               "json",
+              "jsonl",
               "csv",
               "feed"
             ]
@@ -103,6 +121,7 @@
       }
     },
     "scope": {
+      "description": "Map each exact scheme and host, including any non-default port, to permitted path prefixes.",
       "type": "object",
       "additionalProperties": {
         "type": "array",
@@ -114,15 +133,23 @@
       }
     },
     "follow": {
+      "description": "CSS selector for eligible HTML links with href attributes.",
       "type": "string",
       "minLength": 1
     },
     "items": {
+      "description": "CSS selector for repeated HTML rows. Omit for a single document.",
       "type": "string",
       "minLength": 1
     },
     "json_items": {
+      "description": "JSONPath from the response root to each row, such as $.products[*]. CSV and JSON Lines supply their own rows.",
       "type": "string",
+      "minLength": 1
+    },
+    "json_next": {
+      "type": "string",
+      "description": "JSONPath on the response root selecting one published next-page URL. A missing, null or blank value ends pagination.",
       "minLength": 1
     },
     "wait_for": {
@@ -130,11 +157,15 @@
       "minLength": 1
     },
     "fields": {
+      "description": "Each name has one selector or a list of fallback sources, applied within its row.",
       "type": "object",
       "minProperties": 1,
       "additionalProperties": {
         "type": "object",
         "additionalProperties": false,
+        "dependentSchemas": {
+          "attr": {"anyOf": [{"required": ["css"]}, {"required": ["xpath"]}]}
+        },
         "properties": {
           "css": {
             "type": "string",
@@ -180,6 +211,7 @@
             "minLength": 1
           },
           "sources": {
+            "description": "Try each selector in order. Set type and required on the enclosing field.",
             "type": "array",
             "minItems": 1,
             "items": {
@@ -232,6 +264,7 @@
       }
     },
     "key": {
+      "description": "Ordered field names that identify a record across crawls. The fallback is page URL and row position.",
       "type": "array",
       "items": {
         "type": "string",
@@ -242,6 +275,7 @@
       "type": "boolean"
     },
     "limits": {
+      "description": "Crawl ceilings. Delay and timeout are duration strings such as 250ms or 20s. Pages count queue entries per invocation.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -317,6 +351,7 @@
       }
     },
     "api_access": {
+      "description": "Exact entitled JSON seeds only. Declare environment variable names, never literal tokens. No archive or traversal.",
       "type": "object",
       "additionalProperties": {
         "type": "object",
@@ -367,6 +402,7 @@
       }
     },
     "quality": {
+      "description": "Checks applied to the reconciled snapshot. Coverage and drop thresholds use percentages from 0 to 100.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -470,6 +506,9 @@
     "selector": {
       "type": "object",
       "additionalProperties": false,
+      "dependentSchemas": {
+        "attr": {"anyOf": [{"required": ["css"]}, {"required": ["xpath"]}]}
+      },
       "properties": {
         "css": {
           "type": "string",

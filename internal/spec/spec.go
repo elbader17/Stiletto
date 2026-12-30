@@ -38,6 +38,7 @@ type Spec struct {
 	Follow     string                `yaml:"follow,omitempty" json:"follow,omitempty"`
 	Items      string                `yaml:"items,omitempty" json:"items,omitempty"`
 	JSONItems  string                `yaml:"json_items,omitempty" json:"json_items,omitempty"`
+	JSONNext   string                `yaml:"json_next,omitempty" json:"json_next,omitempty"`
 	Fields     map[string]Field      `yaml:"fields" json:"fields"`
 	Key        []string              `yaml:"key,omitempty" json:"key,omitempty"`
 	Screenshot bool                  `yaml:"screenshot,omitempty" json:"screenshot,omitempty"`
@@ -140,9 +141,9 @@ func Parse(data []byte) (Spec, error) {
 	}
 	for i, source := range s.CDNSources {
 		switch source.Format {
-		case "json", "csv", "feed":
+		case "json", "jsonl", "csv", "feed":
 		default:
-			return s, fmt.Errorf("cdn_sources[%d]: expected format json, csv, or feed", i)
+			return s, fmt.Errorf("cdn_sources[%d]: expected format json, jsonl, csv, or feed", i)
 		}
 		u, err := normalize(source.URL)
 		if err != nil {
@@ -217,6 +218,27 @@ func (s Spec) EntryPoints() []sdk.Task {
 	}
 	return tasks
 }
+
+// SampleURL resolves the base used by offline tools, preserving dry-run's
+// preference for a page seed over a sitemap or feed.
+func (s Spec) SampleURL(ref string) (string, error) {
+	var base string
+	for _, group := range [][]string{s.Seeds, s.Sitemaps, s.Feeds} {
+		if len(group) > 0 {
+			base = group[0]
+			break
+		}
+	}
+	if base == "" && len(s.CDNSources) > 0 {
+		base = s.CDNSources[0].URL
+	}
+	raw, err := frontier.Normalize(base, ref)
+	if err != nil || !s.Allowed().Allows(raw) {
+		return "", fmt.Errorf("sample URL must resolve inside spider scope")
+	}
+	return raw, nil
+}
+
 func (s Spec) Hash() string { b, _ := json.Marshal(s); return fmt.Sprintf("%x", sha256.Sum256(b)) }
 func (s Spec) Names() []string {
 	keys := make([]string, 0, len(s.Fields))

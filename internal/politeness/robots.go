@@ -5,6 +5,7 @@ import (
 	"errors"
 	"mime"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -104,8 +105,43 @@ func cutDirective(line string) (string, string) {
 	return line, ""
 }
 
-func (g *Gateway) robots(ctx context.Context, h *host, origin string) error {
-	if time.Now().Before(h.expires) {
+// Only consider cookie-bearing text with an explicit group for this crawler.
+// The robots parser also accepts arbitrary text as a file without restrictions.
+var policyAgent = regexp.MustCompile(`(?im)^[ \t]*user-agent[ \t]*:[ \t]*(\*|stiletto)[ \t]*(#[^\r\n]*)?\r?$`)
+
+// Only a measured robots 403 is reviewable. A deadline set by the
+// publisher always takes precedence over the local minimum wait.
+const policyReviewDelay = 15 * time.Minute
+
+func (g *Gateway) policyReviewTime(ctx context.Context, origin string, next time.Time) (time.Time, error) {
+	log, ok := g.ledger.(interface {
+		RobotsDenial(context.Context, string, time.Time) (time.Time, error)
+	})
+	if !ok || !g.statelessRobots {
+		return time.Time{}, nil
+	}
+	at, err := log.RobotsDenial(ctx, origin, next)
+	if err != nil || at.IsZero() {
+		return time.Time{}, err
+	}
+	until := at.Add(policyReviewDelay)
+	if next.After(until) {
+		until = next
+	}
+	return until, nil
+}
+
+// PolicyReviewTime returns zero for a stop that cannot be reviewed.
+func (g *Gateway) PolicyReviewTime(ctx context.Context, origin string) (time.Time, error) {
+	stop, b, err := g.ledger.Host(ctx, origin)
+	if err != nil || stop != "deny" {
+		return time.Time{}, err
+	}
+	return g.policyReviewTime(ctx, origin, b.Next)
+}
+
+func (g *Gateway) robots(ctx context.Context, h *host, origin string, review bool) error {
+	if !review && time.Now().Before(h.expires) {
 		return h.policyErr
 	}
 	raw := origin + "/robots.txt"
@@ -119,7 +155,7 @@ func (g *Gateway) robots(ctx context.Context, h *host, origin string) error {
 	}
 	for hops := 0; hops <= 5; hops++ {
 		req := sdk.Request{Task: sdk.Task{URL: raw, Kind: "robots"}}
-		if raw == h.policyURL {
+		if !review && raw == h.policyURL {
 			req.Header = make(http.Header)
 			if etag := h.policyHeaders.Get("ETag"); etag != "" {
 				req.Header.Set("If-None-Match", etag)
@@ -128,7 +164,7 @@ func (g *Gateway) robots(ctx context.Context, h *host, origin string) error {
 				req.Header.Set("If-Modified-Since", modified)
 			}
 		}
-		res, err := g.request(ctx, h, origin, req)
+		res, err := g.request(ctx, h, origin, req, review)
 		if err != nil {
 			// An existing origin stop prevents dispatch, including the policy
 			// request. Preserve the original stop and its last measured evidence.
@@ -137,9 +173,19 @@ func (g *Gateway) robots(ctx context.Context, h *host, origin string) error {
 			}
 			return policyRequestError(origin, res.Status, err)
 		}
+		if review && (res.Status != http.StatusOK || !policyAgent.Match(res.Body)) {
+			return reject(res.Status, "unusable_response", "Policy review requires explicit rules for this crawler")
+		}
 		now := time.Now()
 		meta := policyHeaders(nil, res.Header)
-		d := datascope.Classify(res.Status, nil, res.Header, res.Body)
+		headers := res.Header
+		// A cookie offered alongside rules is never accepted by a stateless
+		// client. Keep all other privacy checks, including Vary and private.
+		if g.statelessRobots && res.Status == http.StatusOK && len(headers.Values("Set-Cookie")) > 0 && policyAgent.Match(res.Body) {
+			headers = headers.Clone()
+			headers.Del("Set-Cookie")
+		}
+		d := datascope.Classify(res.Status, req.Header, headers, res.Body)
 		if d.Class != "Public" && !(d.Class == "Unknown" && d.Reason == "non-success status") {
 			return reject(res.Status, "unusable_response", "Policy response withheld due to "+d.Reason)
 		}
@@ -190,12 +236,20 @@ func (g *Gateway) robots(ctx context.Context, h *host, origin string) error {
 		}
 		h.policyErr = nil
 		h.expires = now.Add(ttl)
-		if h.group != nil && h.group.CrawlDelay > 0 {
+		if review || h.group != nil && h.group.CrawlDelay > 0 {
 			stop, budget, err := g.ledger.Host(ctx, origin)
 			if err != nil {
 				return err
 			}
-			budget.Park(now.Add(h.group.CrawlDelay))
+			if review {
+				if stop != "deny" || h.group == nil {
+					return sdk.ErrBlocked
+				}
+				stop = ""
+			}
+			if h.group != nil && h.group.CrawlDelay > 0 {
+				budget.Park(now.Add(h.group.CrawlDelay))
+			}
 			return g.ledger.SetHost(ctx, origin, stop, budget)
 		}
 		return nil

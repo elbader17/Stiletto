@@ -20,6 +20,7 @@ import (
 	"golang.org/x/net/html/charset"
 	"os"
 	"stiletto/internal/datascope"
+	"stiletto/internal/document"
 	"stiletto/internal/egress"
 	"stiletto/internal/extract"
 	"stiletto/internal/frontier"
@@ -285,7 +286,7 @@ func (en *Engine) process(ctx context.Context, t sdk.Task) (store.Outcome, error
 	}
 	// An entitlement applies only to this exact declared JSON API. Never traverse
 	// or archive its private representation, or forward its credential to a redirect.
-	if entitled && d.Class == "SessionScoped" && d.Reason == "credential-bearing request" && res.Status >= 200 && res.Status < 300 && strings.Contains(strings.ToLower(res.Header.Get("Content-Type")), "json") && json.Valid(res.Body) {
+	if entitled && d.Class == "SessionScoped" && d.Reason == "credential-bearing request" && res.Status >= 200 && res.Status < 300 && document.Format(res.Header.Get("Content-Type")) == "json" && json.Valid(res.Body) {
 		d = datascope.Decision{Class: "OperatorEntitled", Reason: access.Entitlement}
 		e = nil
 	}
@@ -308,7 +309,7 @@ func (en *Engine) process(ctx context.Context, t sdk.Task) (store.Outcome, error
 		if rules := extract.Directives(robots); rules["nofollow"] || rules["none"] {
 			return o, nil
 		}
-		links, e := extract.Sources(kind, t.URL, res.Body)
+		links, e := extract.SourcesContext(ctx, kind, t.URL, res.Body)
 		if e != nil {
 			return outcomeError(o, e), nil
 		}
@@ -424,21 +425,24 @@ func (en *Engine) process(ctx context.Context, t sdk.Task) (store.Outcome, error
 	if entitled {
 		return o, nil
 	}
+	// A next link from a declared CDN catalog keeps its type contract.
+	childKind := "page"
+	if t.Kind == "cdn-json" {
+		childKind = t.Kind
+	}
 	var links []sdk.Task
 	for _, u := range result.Links {
-		links = append(links, sdk.Task{URL: u, Kind: "page"})
+		links = append(links, sdk.Task{URL: u, Kind: childKind})
 	}
 	o.Links = en.children(t, links)
 	return o, nil
 }
 func matchesCDNFormat(format, media string) bool {
 	switch format {
-	case "json":
-		return media == "application/json" || strings.HasSuffix(media, "+json")
-	case "csv":
-		return media == "text/csv"
+	case "json", "jsonl", "csv":
+		return document.Format(media) == format
 	case "feed":
-		return media == "application/xml" || media == "text/xml" || media == "application/rss+xml" || media == "application/atom+xml" || media == "application/rdf+xml"
+		return document.Format(media) == "xml"
 	}
 	return false
 }

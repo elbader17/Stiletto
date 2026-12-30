@@ -35,19 +35,30 @@ type host struct {
 	policyHeaders http.Header
 }
 type Gateway struct {
-	s         spec.Spec
-	scope     frontier.Scope
-	send      sdk.Handler
-	ledger    Ledger
-	egress    string
-	mu        sync.Mutex
-	hosts     map[string]*host
-	detectors []guard.Detector
+	s               spec.Spec
+	scope           frontier.Scope
+	send            sdk.Handler
+	ledger          Ledger
+	egress          string
+	mu              sync.Mutex
+	hosts           map[string]*host
+	detectors       []guard.Detector
+	statelessRobots bool
 }
 
 func New(s spec.Spec, handler sdk.Handler, ledger Ledger, egress string, detectors ...guard.Detector) *Gateway {
 	return &Gateway{s: s, scope: s.Allowed(), send: handler, ledger: ledger, egress: egress, hosts: map[string]*host{}, detectors: detectors}
 }
+
+// NewWithStatelessRobots permits an unsolicited cookie on a public robots file
+// only. The handler must never persist or send cookies. Pages remain subject
+// to ValidatePublic and the gateway still inspects the full response for blocks.
+func NewWithStatelessRobots(s spec.Spec, handler sdk.Handler, ledger Ledger, egress string) *Gateway {
+	g := New(s, handler, ledger, egress)
+	g.statelessRobots = true
+	return g
+}
+
 func (g *Gateway) getHost(origin string) *host {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -71,10 +82,26 @@ func Wait(ctx context.Context, d time.Duration) error {
 		return nil
 	}
 }
-func (g *Gateway) request(ctx context.Context, h *host, origin string, r sdk.Request) (sdk.Response, error) {
+func (g *Gateway) request(ctx context.Context, h *host, origin string, r sdk.Request, review bool) (sdk.Response, error) {
 	stop, b, e := g.ledger.Host(ctx, origin)
 	if e != nil {
 		return sdk.Response{}, e
+	}
+	// A policy review keeps the persisted denial throughout dispatch and
+	// parsing. It cannot send a page, subresource, or redirected request.
+	held := ""
+	if review {
+		if !g.statelessRobots || stop != "deny" || r.Kind != "robots" || r.URL != origin+"/robots.txt" {
+			return sdk.Response{}, sdk.ErrBlocked
+		}
+		until, err := g.policyReviewTime(ctx, origin, b.Next)
+		if err != nil {
+			return sdk.Response{}, err
+		}
+		if until.IsZero() || time.Now().Before(until) {
+			return sdk.Response{}, sdk.ErrBlocked
+		}
+		held, stop = stop, ""
 	}
 	switch stop {
 	case "rate-limit":
@@ -119,7 +146,7 @@ func (g *Gateway) request(ctx context.Context, h *host, origin string, r sdk.Req
 		b.PathNext[key] = time.Now().Add(policy.PathDelays[key])
 	}
 	b.Dispatched++
-	if e = g.ledger.SetHost(ctx, origin, "", b); e != nil {
+	if e = g.ledger.SetHost(ctx, origin, held, b); e != nil {
 		return sdk.Response{}, e
 	}
 	res, fetchErr := g.send(ctx, r)
@@ -140,10 +167,17 @@ func (g *Gateway) request(ctx context.Context, h *host, origin string, r sdk.Req
 		b.Gap = max(b.Gap, gap*4)
 		b.Park(time.Now().Add(max(b.Gap, 5*time.Minute)))
 	}
-	if e = g.ledger.SetHost(ctx, origin, stop, b); e != nil {
+	persist := stop
+	if review && stop != "challenge" {
+		persist = held
+	}
+	if e = g.ledger.SetHost(ctx, origin, persist, b); e != nil {
 		return res, e
 	}
 	details := map[string]any{"status": res.Status, "signal": signal, "kind": r.Kind, "egress": g.egress, "bytes": len(res.Body), "duration_ms": res.Duration.Milliseconds(), "gap_ms": b.Gap.Milliseconds(), "next": b.Next}
+	if review {
+		details["review"] = true
+	}
 	if routed {
 		details["egress"] = route.ID
 		details["provider"] = route.Provider
@@ -215,6 +249,19 @@ func Redirect(status int) bool {
 	return status == 301 || status == 302 || status == 303 || status == 307 || status == 308
 }
 func (g *Gateway) Fetch(ctx context.Context, r sdk.Request) (sdk.Response, error) {
+	return g.fetch(ctx, r, false)
+}
+
+// ReviewPolicyAndFetch is for a new interactive run after an audited robots
+// denial has cooled down. Only fresh, explicit rules can release the stop.
+func (g *Gateway) ReviewPolicyAndFetch(ctx context.Context, r sdk.Request) (sdk.Response, error) {
+	if !g.statelessRobots || r.Kind != "page" || len(g.s.Seeds) != 1 || r.URL != g.s.Seeds[0] {
+		return sdk.Response{}, sdk.ErrScope
+	}
+	return g.fetch(ctx, r, true)
+}
+
+func (g *Gateway) fetch(ctx context.Context, r sdk.Request, review bool) (sdk.Response, error) {
 	raw, e := frontier.Normalize("", r.URL)
 	if e != nil || !g.scope.Allows(raw) {
 		return sdk.Response{}, sdk.ErrScope
@@ -226,7 +273,7 @@ func (g *Gateway) Fetch(ctx context.Context, r sdk.Request) (sdk.Response, error
 	defer h.mu.Unlock()
 	u, _ := url.Parse(raw)
 	for attempt := 0; ; attempt++ {
-		e = g.robots(ctx, h, origin)
+		e = g.robots(ctx, h, origin, review)
 		var res sdk.Response
 		if e == nil {
 			if h.group != nil && !h.group.Test(u.RequestURI()) {
@@ -246,12 +293,12 @@ func (g *Gateway) Fetch(ctx context.Context, r sdk.Request) (sdk.Response, error
 			return res, ae
 		}
 		if e == nil {
-			res, e = g.request(ctx, h, origin, r)
+			res, e = g.request(ctx, h, origin, r, false)
 		}
 		if ctx.Err() != nil {
 			return res, ctx.Err()
 		}
-		if !errors.Is(e, sdk.ErrTransient) || attempt >= g.s.Limits.Retries {
+		if review || !errors.Is(e, sdk.ErrTransient) || attempt >= g.s.Limits.Retries {
 			return res, e
 		}
 		// Rate and Retry-After waits are applied by request before each dispatch.

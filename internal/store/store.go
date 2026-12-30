@@ -558,6 +558,48 @@ func (s *DB) Host(ctx context.Context, origin string) (string, guard.Budget, err
 	}
 	return stop, b, stateError(e)
 }
+
+// RobotsDenial returns the measured time of an explicit policy denial.
+// Match the host budget to the request that produced it. A later page stop,
+// a missing audit entry or a challenge must never be treated as a policy 403.
+func (s *DB) RobotsDenial(ctx context.Context, origin string, next time.Time) (time.Time, error) {
+	var at, raw, target string
+	prefix := origin + "/"
+	err := s.db.QueryRowContext(ctx, `SELECT at,url,details FROM events
+		WHERE job=$1 AND kind IN ('request','render_guard') AND substr(url,1,length(CAST($2 AS TEXT)))=$2
+		ORDER BY seq DESC LIMIT 1`, s.job, prefix).Scan(&at, &target, &raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, stateError(err)
+	}
+	if target != prefix+"robots.txt" {
+		return time.Time{}, nil
+	}
+	var event struct {
+		Kind   string
+		Status int
+		Signal guard.Signal
+		Next   time.Time
+		Review bool
+	}
+	if err := json.Unmarshal([]byte(raw), &event); err != nil {
+		return time.Time{}, stateError(err)
+	}
+	if event.Kind != "robots" || event.Next.IsZero() || !event.Next.Equal(next) {
+		return time.Time{}, nil
+	}
+	denied := event.Status == 403 && event.Signal.Kind == "deny"
+	// If a later review failed to obtain valid public rules, the original
+	// denial is still in force. Authentication and challenges stay terminal.
+	if !denied && !(event.Review && event.Status != 401 && (event.Signal.Tier > 2 || event.Signal.Kind == "rate-limit" || event.Signal.Kind == "soft-block")) {
+		return time.Time{}, nil
+	}
+	when, err := time.Parse(time.RFC3339Nano, at)
+	return when, stateError(err)
+}
+
 func (s *DB) SetHost(ctx context.Context, origin, stop string, b guard.Budget) error {
 	v, e := json.Marshal(b)
 	if e != nil {

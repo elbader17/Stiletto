@@ -11,12 +11,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"github.com/PuerkitoBio/goquery"
 	"gopkg.in/yaml.v3"
 	"stiletto/internal/csvreport"
+	"stiletto/internal/document"
 	"stiletto/internal/egress"
 	"stiletto/internal/extract"
 	"stiletto/internal/frontier"
@@ -30,6 +30,34 @@ type reference struct {
 	Kind     string `json:"kind"`
 	URL      string `json:"url"`
 	Evidence string `json:"evidence"`
+}
+
+func discoverySpec(rawURL, contact string) (spec.Spec, error) {
+	raw, _ := json.Marshal(map[string]any{"version": 1, "name": "discovered", "seeds": []string{rawURL}, "contact": contact, "fields": map[string]spec.Field{"title": {CSS: "title"}}})
+	return spec.Parse(raw)
+}
+
+func draft(ctx context.Context, s *spec.Spec, body []byte, ct, robots string, maps []string) ([]reference, int, error) {
+	if int64(len(body)) > s.Limits.Bytes {
+		return nil, 0, fmt.Errorf("discovery sample exceeds the byte limit")
+	}
+	refs, err := inspect(ctx, s, body, ct, robots, maps)
+	if err != nil {
+		return nil, 0, err
+	}
+	x, err := extract.Compile(*s)
+	if err != nil || len(s.Seeds) == 0 {
+		return refs, 0, err
+	}
+	sample, err := x.ExtractContext(ctx, s.Seeds[0], body, ct, robots)
+	if err != nil {
+		return nil, 0, fmt.Errorf("could not validate the draft against the sample: %w", err)
+	}
+	switch document.Format(ct) {
+	case "json", "jsonl", "csv":
+		inferKey(s, sample.Records)
+	}
+	return refs, len(sample.Records), nil
 }
 
 func discover(ctx context.Context, args []string, out, stderr io.Writer, assets fs.FS) error {
@@ -47,8 +75,7 @@ func discover(ctx context.Context, args []string, out, stderr io.Writer, assets 
 	if f.NArg() != 0 {
 		return fmt.Errorf("unexpected arguments")
 	}
-	raw, _ := json.Marshal(map[string]any{"version": 1, "name": "discovered", "seeds": []string{args[0]}, "contact": *contact, "fields": map[string]spec.Field{"title": {CSS: "title"}}})
-	s, err := spec.Parse(raw)
+	s, err := discoverySpec(args[0], *contact)
 	if err != nil {
 		return err
 	}
@@ -61,10 +88,7 @@ func discover(ctx context.Context, args []string, out, stderr io.Writer, assets 
 		if err != nil {
 			return err
 		}
-		ct = media(*fixture, body)
-		if strings.EqualFold(filepath.Ext(*fixture), ".xml") {
-			ct = "application/xml"
-		}
+		ct = document.Fixture(*fixture, body)
 	} else {
 		tmp, err := os.MkdirTemp("", "stiletto-discovery-*")
 		if err != nil {
@@ -95,29 +119,21 @@ func discover(ctx context.Context, args []string, out, stderr io.Writer, assets 
 		robots = strings.Join(res.Header.Values("X-Robots-Tag"), ",")
 		maps = g.Sitemaps(u)
 	}
-	if int64(len(body)) > s.Limits.Bytes {
-		return fmt.Errorf("discovery sample exceeds the byte limit")
-	}
-	refs, err := inspect(&s, body, ct, robots, maps)
-	if err != nil {
-		return err
-	}
-	x, err := extract.Compile(s)
+	refs, count, err := draft(ctx, &s, body, ct, robots, maps)
 	if err != nil {
 		return err
 	}
 	report := map[string]any{"sources": refs, "proposal": s}
 	if len(s.Seeds) > 0 {
-		sample, err := x.Extract(u, body, ct, robots)
-		if err != nil {
-			return fmt.Errorf("could not validate the draft against the sample: %w", err)
-		}
-		report["sample_records"] = len(sample.Records)
+		report["sample_records"] = count
 	}
 	proposal, err := yaml.Marshal(s)
 	if err != nil {
 		return err
 	}
+	// Keep proposal for existing readers. spec is the exact reusable YAML,
+	// including duration strings accepted by plan and preview.
+	report["spec"] = string(proposal)
 	if *dir != "" {
 		if _, e := os.Lstat(*dir); !os.IsNotExist(e) {
 			return fmt.Errorf("choose a new output directory")
@@ -151,7 +167,17 @@ func discover(ctx context.Context, args []string, out, stderr io.Writer, assets 
 	return json.NewEncoder(out).Encode(report)
 }
 
-func inspect(s *spec.Spec, body []byte, ct, robots string, maps []string) ([]reference, error) {
+// Infer applies discover's selectors to an already fetched public seed.
+// Callers can extract from the same response without fetching it twice.
+func Infer(s *spec.Spec, body []byte, ct, robots string) error {
+	if len(s.Seeds) == 0 {
+		return fmt.Errorf("discovery requires a seed")
+	}
+	_, err := inspect(context.Background(), s, body, ct, robots, nil)
+	return err
+}
+
+func inspect(ctx context.Context, s *spec.Spec, body []byte, ct, robots string, maps []string) ([]reference, error) {
 	base := s.Seeds[0]
 	var refs []reference
 	seen := map[reference]bool{}
@@ -169,22 +195,60 @@ func inspect(s *spec.Spec, body []byte, ct, robots string, maps []string) ([]ref
 			seen[r] = true
 		}
 	}
-	d, err := goquery.NewDocumentFromReader(bytes.NewReader(body))
-	if err != nil {
-		return nil, err
+	format := document.Format(ct)
+	var d *goquery.Document
+	if format == "html" || format == "xml" || format == "" {
+		var err error
+		d, err = goquery.NewDocumentFromReader(bytes.NewReader(body))
+		if err != nil {
+			return nil, err
+		}
+		robots += "," + extract.MetaRobots(d)
 	}
-	tags := extract.Directives(robots + "," + extract.MetaRobots(d))
+	tags := extract.Directives(robots)
 	if tags["none"] || tags["noindex"] {
 		return nil, fmt.Errorf("discovery suppressed by content directives")
 	}
-	switch {
-	case strings.Contains(ct, "json"):
+	switch format {
+	case "jsonl":
+		add("JSON Lines", base, "published document")
+		columns := jsonColumns{}
+		rows := 0
+		for i, rest := 0, body; len(rest) > 0; i++ {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			var line []byte
+			line, rest, _ = bytes.Cut(rest, []byte{'\n'})
+			if len(bytes.Trim(line, " \r\t")) == 0 {
+				continue
+			}
+			obj, err := extract.JSONLine(line)
+			if err != nil {
+				return nil, fmt.Errorf("JSON Lines line %d: %w", i+1, err)
+			}
+			columns.observe(obj, rows)
+			rows++
+		}
+		s.Fields = columns.fields()
+	case "json":
 		add("JSON", base, "published document")
 		var data any
-		if err := json.Unmarshal(body, &data); err != nil {
+		decoder := json.NewDecoder(bytes.NewReader(body))
+		decoder.UseNumber()
+		if err := decoder.Decode(&data); err != nil {
 			return nil, err
 		}
+		if len(bytes.Trim(body[decoder.InputOffset():], " \t\n\r")) != 0 {
+			return nil, fmt.Errorf("expected one JSON document")
+		}
 		if obj, ok := data.(map[string]any); ok {
+			if !tags["nofollow"] {
+				if path, u := publishedNext(*s, obj); path != "" {
+					s.JSONNext = path
+					add("JSON", u, path)
+				}
+			}
 			arrays := []string{}
 			for k, v := range obj {
 				if _, ok := v.([]any); ok {
@@ -203,44 +267,44 @@ func inspect(s *spec.Spec, body []byte, ct, robots string, maps []string) ([]ref
 				}
 			}
 		}
+		columns := jsonColumns{}
 		if list, ok := data.([]any); ok {
 			if s.JSONItems == "" {
 				s.JSONItems = "$[*]"
 			}
-			if len(list) > 0 {
-				data = list[0]
-			}
-		}
-		var names []string
-		if obj, ok := data.(map[string]any); ok {
-			for name, v := range obj {
-				switch v.(type) {
-				case string, float64, bool:
-					names = append(names, name)
+			for i, item := range list {
+				if obj, ok := item.(map[string]any); ok {
+					columns.observe(obj, i)
 				}
 			}
-			sort.Strings(names)
+		} else if obj, ok := data.(map[string]any); ok {
+			columns.observe(obj, 0)
 		}
-		s.Fields = columnFields(names)
-	case strings.Contains(ct, "csv"):
+		s.Fields = columns.fields()
+	case "csv":
 		add("CSV", base, "published document")
 		names, e := csv.NewReader(bytes.NewReader(bytes.TrimPrefix(body, []byte{0xef, 0xbb, 0xbf}))).Read()
 		if e != nil {
 			return nil, e
 		}
 		s.Fields = columnFields(names)
-	case strings.Contains(ct, "xml") && !strings.Contains(ct, "xhtml"):
+	case "xml":
 		add("XML", base, "published document")
+		kind := "feed"
 		if d.Find("urlset,sitemapindex").Length() > 0 {
+			kind = "sitemap"
 			s.Sitemaps = s.Seeds
 		} else {
 			s.Feeds = s.Seeds
+		}
+		if _, err := extract.SourcesContext(ctx, kind, base, body); err != nil {
+			return nil, err
 		}
 		s.Seeds = nil
 		s.Fields = map[string]spec.Field{"title": {CSS: "h1"}}
 	default:
 		add("HTML", base, "published document")
-		if err := inferHTML(s, d, body, ct, robots, tags); err != nil {
+		if err := inferHTML(ctx, s, d, body, ct, robots, tags); err != nil {
 			return nil, err
 		}
 		if d.Find("script[type='application/ld+json']").Length() > 0 {
@@ -253,11 +317,7 @@ func inspect(s *spec.Spec, body []byte, ct, robots string, maps []string) ([]ref
 			add("Open Graph", base, "page metadata")
 		}
 		if !tags["nofollow"] {
-			if href, ok := d.Find("base[href]").First().Attr("href"); ok {
-				if b, e := frontier.Normalize(base, href); e == nil {
-					base = b
-				}
-			}
+			base = extract.DocumentBase(base, d)
 			d.Find("a[href],link[href]").Each(func(_ int, a *goquery.Selection) {
 				href, _ := a.Attr("href")
 				rel := strings.ToLower(a.AttrOr("rel", ""))
@@ -275,6 +335,8 @@ func inspect(s *spec.Spec, body []byte, ct, robots string, maps []string) ([]ref
 					add("RSS", href, "published feed")
 				case strings.Contains(typ, "atom") || strings.HasSuffix(path, ".atom"):
 					add("Atom", href, "published feed")
+				case document.Format(typ) == "jsonl" || strings.HasSuffix(path, ".jsonl") || strings.HasSuffix(path, ".ndjson"):
+					add("JSON Lines", href, "published data link")
 				case strings.Contains(typ, "json") || strings.HasSuffix(path, ".json"):
 					add("JSON", href, "published data link")
 				case strings.Contains(typ, "csv") || strings.HasSuffix(path, ".csv"):

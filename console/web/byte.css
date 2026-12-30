@@ -1,0 +1,330 @@
+#cat {
+  color: var(--mint);
+  position: relative;
+  --lens: #ff3747;
+}
+#cat:hover:not(:disabled) {
+  background: transparent;
+  color: #abe8d2;
+}
+#cat svg {
+  overflow: visible;
+  pointer-events: none;
+  width: 100%;
+  height: auto;
+  fill: currentColor;
+}
+#cat .ink {
+  fill: #13212a;
+}
+#cat .shade {
+  fill: #63ab9a;
+}
+#cat .metal {
+  fill: #40515c;
+}
+#cat .studs {
+  fill: #c8d7da;
+}
+#cat .scar {
+  fill: #40776b;
+}
+#cat .charm,
+#cat .crown {
+  fill: #efd189;
+}
+#cat .lens {
+  color: var(--lens);
+  filter: drop-shadow(0 0 2px #fa213bcc);
+}
+#cat .laser,
+#cat .ping,
+#cat .beam,
+#cat .scan-line,
+#cat .alert {
+  fill: var(--lens);
+}
+#cat .laser {
+  opacity: 0.43;
+}
+#cat .lock {
+  fill: #fff7e8;
+}
+#cat :is(.snarl, .alert, .lock, .ping, .scanner, .transfer, .charge, .charm, .crown) {
+  display: none;
+}
+#cat.has-charm .charm,
+#cat.royal .crown,
+#cat[data-mood='snarl'] .snarl,
+#cat[data-mood='unsure'] .alert,
+#cat[data-mood='found'] .lock,
+#cat[data-mood='searching'] .ping,
+#cat[data-mood='reading'] .scanner,
+#cat[data-mood='extracting'] .transfer,
+#cat[data-mood='feeding'] .charge {
+  display: block;
+}
+#cat:is([data-mood='rest'], .tired[data-mood='idle']) .lens {
+  filter: none;
+  opacity: 0.7;
+}
+#cat[data-mood='rest'] :is(.laser, .eye) {
+  display: none;
+}
+#cat[data-mood='rest'] .head {
+  transform: translateY(1px);
+}
+#cat[data-mood='found'] .lens {
+  animation: focus-lens 0.65s ease-out;
+}
+#cat[data-mood='snarl'] .head {
+  animation: snarl 0.44s steps(3);
+}
+#cat[data-mood='snarl'] .laser {
+  opacity: 0.85;
+}
+#cat[data-mood='snarl'] .tail {
+  animation-duration: 0.65s;
+}
+#cat[data-mood='idle'] .eye {
+  animation: blink 6s steps(1) infinite;
+}
+#cat .tail {
+  animation: tail 4s steps(2) infinite;
+  transform-origin: 16px 41px;
+}
+@keyframes blink {
+  0%,
+  96%,
+  100% {
+    opacity: 1;
+  }
+  97% {
+    opacity: 0;
+  }
+}
+@keyframes tail {
+  0%,
+  70%,
+  100% {
+    transform: none;
+  }
+  86% {
+    transform: rotate(-6deg);
+  }
+}
+@keyframes snarl {
+  25%,
+  75% {
+    transform: translate(1px, 1px);
+  }
+  50% {
+    transform: translate(-1px, 1px);
+  }
+}
+@keyframes focus-lens {
+  from {
+    filter: drop-shadow(0 0 4px #ff2034);
+    color: #ffe8db;
+  }
+}
+
+/* Search. The pupil leads the head and a pulse travels out from the lens. */
+#cat[data-mood='searching'] .sprite {
+  transform: translateX(-2px);
+}
+#cat[data-mood='searching'] .head {
+  animation: track 1.6s steps(3) infinite;
+}
+#cat[data-mood='searching'] .pupil {
+  animation: glance 1.6s steps(1) infinite;
+}
+#cat[data-mood='searching'] .ping path {
+  animation: echo 0.8s steps(4) infinite;
+}
+#cat[data-mood='searching'] .ping path:nth-child(2) {
+  animation-delay: -0.68s;
+}
+#cat[data-mood='searching'] .ping path:last-child {
+  animation-delay: -0.56s;
+}
+#cat:is([data-mood='searching'], [data-mood='reading']) .laser {
+  display: none;
+}
+#cat:is([data-mood='searching'], [data-mood='reading']) .tail {
+  animation-duration: 1.6s;
+}
+@keyframes track {
+  0%, 100% { transform: translate(-2px, 1px); }
+  25%, 48% { transform: translate(2px, -1px); }
+  58%, 72% { transform: translate(2px, 1px); }
+}
+@keyframes glance {
+  0%, 75%, 100% { transform: translateX(-2px); }
+  10% { transform: translateX(2px); }
+}
+@keyframes echo {
+  0%, 85%, 100% { opacity: 0.18; }
+  25%, 40% { opacity: 1; }
+}
+
+/* Keep the page and server in the same place between reading and transfer. */
+#cat:is([data-mood='reading'], [data-mood='extracting']) .sprite {
+  transform: translateX(-7px);
+}
+#cat[data-mood='reading'] .head {
+  transform: translateX(1px);
+}
+#cat[data-mood='reading'] .pupil {
+  transform: translateX(2px);
+}
+#cat[data-mood='reading'] .lens {
+  filter: drop-shadow(0 0 3px #ff1d32);
+}
+#cat[data-mood='reading'] .beam {
+  transform-origin: 33px 22px;
+  animation: sweep 0.84s steps(14) infinite alternate;
+}
+#cat[data-mood='reading'] .scan-line {
+  animation: scan 0.84s steps(14) infinite alternate;
+}
+@keyframes sweep {
+  from { transform: skewY(-22deg); }
+  to { transform: skewY(22deg); }
+}
+@keyframes scan {
+  from { transform: translateY(-7px); }
+  to { transform: translateY(7px); }
+}
+
+/* Connect once, then keep streaming while the rows arrive. */
+#cat[data-mood='extracting'] .plug {
+  animation: connect 0.44s steps(5) backwards;
+}
+#cat[data-mood='extracting'] .contact {
+  opacity: 0;
+  animation: contact 0.28s steps(3) 0.44s;
+}
+#cat[data-mood='extracting'] .packets {
+  stroke-dasharray: 4 7;
+  animation: stream 0.44s steps(11) 0.44s infinite, power 0.44s steps(1) backwards;
+}
+#cat[data-mood='extracting'] .lights {
+  fill: #9cf4ff;
+  animation: receive 0.88s steps(4) 0.44s infinite alternate, power 0.44s steps(1) backwards;
+}
+#cat[data-mood='extracting'] .head {
+  animation: plug-in 0.7s steps(3);
+}
+#cat[data-mood='extracting'] .paw {
+  animation: tap 1.32s steps(3) infinite;
+}
+#cat[data-mood='extracting'] .tail {
+  animation-duration: 1.32s;
+}
+#cat[data-mood='extracting'] .lens {
+  animation: receive 0.88s steps(4) 0.44s infinite alternate;
+}
+@keyframes connect {
+  0%, 25% { transform: translateY(6px); }
+  85%, 100% { transform: none; }
+}
+@keyframes contact {
+  0%, 60% { opacity: 1; }
+}
+@keyframes power {
+  from { opacity: 0; }
+}
+@keyframes stream {
+  to { stroke-dashoffset: -11; }
+}
+@keyframes receive {
+  from { filter: brightness(0.85); }
+  to { filter: brightness(1.5) drop-shadow(0 0 2px currentColor); }
+}
+@keyframes plug-in {
+  28% { transform: translate(1px, -1px); }
+  60% { transform: translate(2px, 2px); }
+}
+@keyframes tap {
+  0%, 36%, 100% { transform: none; }
+  20% { transform: translate(3px, -3px); }
+}
+
+/* The bite lands before the charge moves up through Byte. */
+#cat[data-mood='feeding'] .fish {
+  opacity: 0;
+  animation: eat 0.62s steps(7);
+}
+#cat[data-mood='feeding'] .head {
+  animation: bite 1.8s steps(3);
+}
+#cat[data-mood='feeding'] .eye {
+  animation: chew 1.8s steps(1);
+}
+#cat[data-mood='feeding'] .tail {
+  animation-duration: 0.9s;
+}
+#cat[data-mood='feeding'] .battery {
+  transform: translateY(-2px);
+  animation: power 0.5s steps(1) backwards;
+}
+#cat[data-mood='feeding'] .cells {
+  transform-origin: 20px 0;
+  animation: recharge 0.85s steps(5) 0.55s backwards;
+}
+#cat[data-mood='feeding'] .sparks {
+  animation: jolt 0.54s steps(3) 0.58s 2 both;
+}
+#cat[data-mood='feeding'] .pluses {
+  opacity: 0;
+  animation: rise 0.8s steps(8) 1s;
+}
+#cat[data-mood='feeding'] .sprite {
+  animation: surge 1.12s 0.56s;
+}
+#cat[data-mood='feeding'] ~ .stats #energy {
+  --fill: #aeffaf;
+  animation: surge 1.12s 0.56s;
+}
+#cat[data-mood='feeding'] ~ .stats #energyLabel {
+  color: #aeffaf;
+}
+@media (prefers-reduced-motion: no-preference) {
+  #cat[data-mood='feeding'] ~ .stats #energy::-webkit-meter-optimum-value {
+    transition: width 0.85s steps(5) 0.55s;
+  }
+  #cat[data-mood='feeding'] ~ .stats #energy::-moz-meter-bar {
+    transition: width 0.85s steps(5) 0.55s;
+  }
+}
+@keyframes eat {
+  0% { transform: translate(24px, 7px); opacity: 1; }
+  55% { transform: translate(10px, -1px); }
+  90% { opacity: 1; }
+}
+@keyframes bite {
+  16%, 36% { transform: translate(1px, 2px); }
+  26%, 48%, 78% { transform: translateY(-2px); }
+  56%, 88% { transform: none; }
+}
+@keyframes chew {
+  0%, 31%, 48% { opacity: 1; }
+  24%, 36% { opacity: 0; }
+}
+@keyframes recharge {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+@keyframes jolt {
+  0%, 100% { opacity: 0; }
+  35%, 70% { opacity: 1; transform: translateY(-2px); }
+}
+@keyframes rise {
+  0% { opacity: 0; transform: translateY(8px); }
+  25%, 80% { opacity: 1; }
+  100% { transform: translateY(-6px); }
+}
+@keyframes surge {
+  50% { filter: brightness(1.22) drop-shadow(0 0 2px #8affaf77); }
+}

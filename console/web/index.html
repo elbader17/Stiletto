@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Stiletto · Terminal</title>
+    <link rel="icon" href="logo.svg" />
+    <link rel="stylesheet" href="main.css" />
+    <link rel="stylesheet" href="byte.css" />
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <main class="terminal">
+      <header>
+        <h1>
+          <button id="home" title="Focus URL field"><img src="logo.svg" alt="" />Stiletto</button>
+        </h1>
+        <span id="connection">Connecting</span>
+        <nav aria-label="Main">
+          <button id="history" title="History"><i data-i="history"></i>History</button>
+          <button id="awards" title="Achievements"><i data-i="trophy"></i>Achievements</button>
+        </nav>
+        <div class="system">
+          <button class="icon" id="sound" title="Enable sound" aria-label="Enable sound">
+            <i data-i="mute"></i>
+          </button>
+          <button class="icon" id="settings" title="Settings" aria-label="Settings">
+            <i data-i="settings"></i>
+          </button>
+        </div>
+      </header>
+      <section class="scene" aria-label="Your companion">
+        <button id="cat" aria-label="Tease Byte" data-mood="idle">
+          <svg viewBox="0 0 60 50" aria-hidden="true" shape-rendering="crispEdges">
+            <g class="sprite">
+              <path fill="#344649" d="M4 45h48v1H4zM0 45h2v1H0zm54 0h3v1h-3z" />
+              <g class="tail">
+                <path
+                  d="M21 44H10v-2H7v-2H5v-3H3v-7h2v-4h2v-5H5v-2H3v-6h2v2h3v2h2v2h2v8h-2v4H8v5h2v2h3v1h8z"
+                />
+                <path class="shade" d="M3 30h2v-4h2v-5h2v6H7v4H5v6H3zm4 10h3v1h8v3h-8v-2H7z" />
+                <path class="ink" d="M7 23h5v2H7zm-3 6h6v2H4z" />
+              </g>
+              <path class="shade" d="M16 28h29v5h3v4h2v6h-2v2h-9v-2H24v2H12v-2h-2v-6h2v-4h2v-3h2z" />
+              <path class="ink" d="M17 31h28v7h-4v5H22v-4h-4v-4h-3v-2h2z" />
+              <path
+                d="M15 34h5v5h3v4h-1v2H11v-3h2v-2h2zM26 36h10v2h-2v2h-2v2h-2v-2h-2v-2h-2z"
+              />
+              <path class="ink" d="M13 36h5v1h-5zM14 43h1v2h-1zm4 0h1v2h-1z" />
+              <g class="paw">
+                <path d="M41 34h4v5h2v1h2v2h2v3H39v-2h-1v-4h3z" />
+                <path class="ink" d="M44 36h4v1h-4zM42 43h1v2h-1zm4 0h1v2h-1z" />
+              </g>
+              <path class="metal" d="M18 32h26v4h-5v1H23v-1h-5z" />
+              <path
+                class="studs"
+                d="M19 34h3v2h-2v1h-1zm5 1h3v2h-1v2h-1v-2h-1zm11 0h3v2h-1v2h-1v-2h-1zm5-1h3v3h-1v-1h-2z"
+              />
+              <path class="charm" d="M29 35h4v4h-1v1h-2v-1h-1z" />
+              <g class="head">
+                <!-- Notched ears, a slanted brow and angular tufts. -->
+                <path
+                  d="M12 5h2v1h2v1h2v2h3v2h3v2h3v-2h3v1h3v1h4v-2h3V9h3V7h3V5h3v8h-2v2h2v6h2v2h2v1h-2v2h3v2h-4v2h-3v2h-5v1h-5v1H24v-1h-5v-1h-4v-2h-4v-2H8v-2h3v-2H9v-1h2v-3h2V12h-1z"
+                />
+                <path
+                  class="shade"
+                  d="M14 10h2v1h2v2h2v2h2v1h-5v2h-2v-5h-1zm33 0h-2v1h-2v2h-2v2h-2v1h6v3h2zM12 27h4v2h4v1h4v2h13v-1h6v-2h4v-2h4v2h-4v3h-5v1h-5v1H24v-1h-5v-1h-4v-2h-3z"
+                />
+                <path
+                  fill="#3e6965"
+                  d="M15 12h1v1h2v2h-2v2h-1zm31 0h-1v1h-2v2h2v2h1zM24 13h2v3h-2zm4-1h3v5h-1v2h-1v-2h-1zm5 1h2v3h-2zM11 23h4v1h2v1h-4v-1h-2zm1 3h4v1h-4z"
+                />
+                <path class="ink" d="M16 17h3v1h3v1h2v1h2v1h2v1h2v2h-2v1h-8v-1h-2v-3h-1v-2h-1z" />
+                <g class="eye">
+                  <path fill="#f6d479" d="M19 20h2v1h3v1h2v1h1v1h-6v-1h-2z" />
+                  <path class="ink pupil" d="M22 21h1v3h-1z" />
+                </g>
+                <path class="scar" d="M20 15h1v3h-1v2h-1v-3h1zm-2 9h1v3h-1v2h-1v-3h1z" />
+                <path
+                  class="ink"
+                  d="M28 25h5v1h-1v1h-3v-1h-1zm-3 4h3v-1h2v-1h1v1h2v1h2v1h-3v-1h-3v1h-4z"
+                />
+                <path class="snarl ink" d="M24 30h12v2H24z" />
+                <path fill="#f4ffef" d="M25 30h2v2h-1v1h-1zm9 0h2v3h-1v-1h-1z" />
+                <!-- The mechanical eye stays open when the other eye blinks. -->
+                <g class="implant">
+                  <path class="ink" d="M33 18h3v-2h4v-2h4v2h3v3h3v7h-4v2h-3v2h-6v-1h-3v-3h-2v-6h1z" />
+                  <path class="metal" d="M35 19h2v-2h4v-2h2v2h3v3h3v5h-4v2h-3v2h-4v-1h-3v-2h-2v-5h2z" />
+                  <path fill="#90a8b2" d="M36 19h2v-1h4v1h-4v1h-2zm8 4h4v1h-4zm-8 3h1v1h-1z" />
+                  <path fill="#151920" d="M37 19h5v1h2v2h1v3h-2v2h-2v1h-4v-1h-2v-2h-1v-4h3z" />
+                  <g class="lens">
+                    <path fill="#851f32" d="M37 20h5v1h1v1h1v3h-2v1h-1v1h-4v-1h-1v-1h-1v-3h1v-1h1z" />
+                    <path fill="currentColor" d="M37 20h4v1h2v4h-2v1h-4v-1h-1v-4h1z" />
+                    <path fill="#ffadb0" d="M38 21h3v1h1v2h-1v1h-3z" />
+                    <path fill="#fff4de" d="M38 22h3v2h-3z" />
+                  </g>
+                  <path class="laser" d="M32 22h25v1H32z" />
+                  <g class="ping">
+                    <path d="M53 18h1v2h1v5h-1v2h-1v-2h1v-5h-1z" />
+                    <path d="M56 15h1v2h1v2h1v7h-1v2h-1v2h-1v-2h1v-2h1v-7h-1v-2h-1z" />
+                    <path d="M59 12h1v2h1v2h1v2h1v9h-1v2h-1v2h-1v2h-1v-2h1v-2h1v-2h1v-9h-1v-2h-1v-2h-1z" />
+                  </g>
+                </g>
+                <path class="crown" d="M24 7h2v1h2V7h1V5h2v2h1v1h2V7h2v5H24z" />
+              </g>
+              <path class="alert" d="M53 8h3v6h-3zm0 8h3v2h-3z" />
+              <path
+                class="lock"
+                d="M31 18v-3h4v1h-3v2zm17 0v-2h-3v-1h4v3zM31 28h1v2h3v1h-4zm17 0h1v3h-4v-1h3z"
+              />
+            </g>
+            <!-- The beam pivots at the lens and tracks the scan line on the page. -->
+            <g class="scanner">
+              <path fill="#192c2d" stroke="#87c6b2" d="M50.5 13.5h9l4 4v14h-13z" />
+              <path d="M59 14h1v3h3v1h-4zM53 19h5v1h-5zm0 3h8v1h-8zm0 3h6v1h-6zm0 3h8v1h-8z" />
+              <g class="beam">
+                <path opacity=".22" d="M33 22l17-4v9l-17-4z" />
+                <path d="M33 22h17v1H33z" />
+              </g>
+              <g class="scan-line">
+                <path opacity=".35" d="M49 21h16v3H49z" />
+                <path fill="#ff9e9f" d="M49 22h16v1H49z" />
+              </g>
+            </g>
+            <!-- The jack rises into the data port. Packets travel back to the collar. -->
+            <g class="transfer">
+              <g class="server">
+                <path fill="#24303d" stroke="#acc6dc" d="M50.5 12.5h13v14h-13z" />
+                <path class="ink" d="M51 17h12v1H51zm0 5h12v1H51zM53 27h8v2h-8z" />
+                <path fill="#89a5b8" d="M56 15h5v1h-5zm0 5h5v1h-5zm0 4h5v1h-5z" />
+                <path class="lights" d="M52 14h2v2h-2zm0 5h2v2h-2zm0 5h2v1h-2z" />
+              </g>
+              <g fill="none" stroke-width="2">
+                <defs><path id="wire" d="M57 33v8h-2v2h-7v-2h-2v-6H35" /></defs>
+                <use href="#wire" stroke="#192631" stroke-width="6" />
+                <use href="#wire" stroke="#517089" stroke-width="4" />
+                <use href="#wire" class="packets" stroke="#97f5ff" />
+              </g>
+              <path class="ink" d="M32 32h7v6h-7z" />
+              <path class="lights" d="M33 34h4v2h-4z" />
+              <g class="plug">
+                <path fill="#efd189" d="M54 26h6v4h-6z" />
+                <path fill="#2e4354" stroke="#adccdb" d="M53.5 29.5h7v4h-7z" />
+                <path fill="#9cf4ff" d="M55 31h4v1h-4z" />
+              </g>
+              <path class="contact" fill="#d8fbff" d="M48 27h3v1h-3zm1 5h1v-1h2v1h-1v1h-2zm13-1h2v1h1v1h-2v-1h-1z" />
+            </g>
+            <g class="charge">
+              <g class="fish">
+                <path fill="#f6d479" d="M24 30h2v-2h6v1h2v1h1v-1h2v-1h1v7h-1v-1h-2v-1h-1v1h-2v1h-6v-2h-2z" />
+                <path class="ink" d="M27 30h2v2h-2z" />
+              </g>
+              <g class="battery">
+                <path fill="#142021" stroke="currentColor" d="M18.5-4.5h22v8h-22z" />
+                <path d="M41-2h2v5h-2z" />
+                <rect class="cells" x="20" y="-3" width="19" height="5" fill="#aeffaf" />
+                <path fill="#142021" d="M23-3h1v5h-1zm4 0h1v5h-1zm4 0h1v5h-1zm4 0h1v5h-1z" />
+              </g>
+              <path class="sparks" fill="#f6d479" d="M4 6h4L5 11h3l-7 7 2-5H0zm53 5h4l-3 5h3l-7 7 2-5h-3z" />
+              <path class="pluses" fill="#aeffaf" d="M13 5h2v2h2v2h-2v2h-2V9h-2V7h2zm37-4h2v2h2v2h-2v2h-2V5h-2V3h2z" />
+            </g>
+          </svg>
+        </button>
+        <div class="companion">
+          <div class="name">
+            <h2 id="name">Byte</h2>
+            <span id="level">Lv. 1</span>
+            <button id="rename" class="icon" title="Rename" aria-label="Rename">
+              <i data-i="pencil"></i>
+            </button>
+          </div>
+          <p id="speech" role="status">Give me a URL.</p>
+          <div class="pet-actions">
+            <button id="feed"><i data-i="food"></i>Feed <small id="food">2</small></button>
+            <button id="pet"><i data-i="claws"></i>Tease</button>
+          </div>
+        </div>
+        <div class="stats">
+          <label
+            ><i data-i="bolt"></i>Energy <b id="energyLabel">80%</b>
+            <meter id="energy" max="100" value="80"></meter>
+          </label>
+          <label
+            ><i data-i="star"></i>XP <b id="xpLabel">0/100</b>
+            <meter id="xp" max="100" value="0"></meter>
+          </label>
+        </div>
+      </section>
+      <form id="launch">
+        <div class="input">
+          <span class="prompt" aria-hidden="true">❯</span
+          ><input
+            id="url"
+            type="text"
+            inputmode="url"
+            autocomplete="off"
+            spellcheck="false"
+            aria-label="URL to scrape"
+            placeholder="Paste a URL to scrape…"
+            maxlength="4096"
+          />
+          <button
+            type="button"
+            class="icon"
+            title="Add multiple URLs"
+            aria-label="Add multiple URLs"
+            id="many"
+          >
+            <i data-i="plus"></i>
+          </button>
+        </div>
+        <button
+          type="button"
+          id="strategy"
+          aria-label="Choose a strategy"
+          aria-expanded="false"
+          aria-controls="menu"
+        >
+          <i data-i="spark"></i><span>Automatic</span><i data-i="down"></i>
+        </button>
+        <button class="primary" id="run">Scrape<i data-i="enter"></i></button>
+        <div id="menu" class="popup" hidden>
+          <strong>Strategy</strong>
+          <button type="button" data-mode="auto"><i data-i="spark"></i>Automatic</button>
+          <button type="button" data-mode="links"><i data-i="link"></i>Links</button>
+          <button type="button" data-mode="images"><i data-i="image"></i>Images</button>
+          <button type="button" data-mode="css"><i data-i="code"></i>CSS selector</button>
+        </div>
+      </form>
+      <div id="brainLine" hidden>
+        <button type="button" id="brainBadge" title="AI settings">
+          <i data-i="spark"></i><span></span>
+        </button>
+        <input id="goal" form="launch" autocomplete="off" maxlength="240"
+          aria-label="What should Byte extract?" placeholder="What should I extract?" />
+        <button id="rescan" type="button" hidden
+          title="Run MiniMax again without saved patterns">
+          <i data-i="refresh"></i>Analyze again
+        </button>
+      </div>
+      <div id="custom" hidden>
+        <label>CSS selector <input id="selector" maxlength="256" placeholder=".price" /></label>
+        <label>Attribute <input id="attr" maxlength="80" placeholder="Element text" /></label>
+      </div>
+      <div class="panels">
+        <article id="activity">
+          <div class="bar">
+            <h2><i data-i="terminal"></i>Activity</h2>
+            <span id="state">Ready</span>
+            <button
+              class="icon"
+              id="details"
+              title="Show technical details"
+              aria-label="Show technical details"
+              aria-pressed="false"
+            >
+              <i data-i="list"></i>
+            </button>
+            <button class="icon" id="clear" aria-label="Clear activity" title="Clear activity">
+              <i data-i="trash"></i>
+            </button>
+            <button class="icon expand" aria-label="Expand activity" title="Expand">
+              <i data-i="full"></i>
+            </button>
+          </div>
+          <button id="flow" title="View strategy and selectors" hidden></button>
+          <div class="output">
+            <div id="log" role="log"></div>
+            <span class="cursor"></span>
+          </div>
+          <button id="next" hidden>Scrape next page<i data-i="right"></i></button>
+        </article>
+        <article id="results">
+          <div class="bar">
+            <h2><i data-i="data"></i>Extracted data <small id="count">0</small></h2>
+            <div class="toggle">
+              <button id="table" class="icon" title="Table" aria-label="Table" aria-pressed="true">
+                <i data-i="table"></i>
+              </button>
+              <button id="gallery" class="icon" title="Gallery" aria-label="Gallery" aria-pressed="false" hidden>
+                <i data-i="image"></i>
+              </button>
+              <button id="json" class="icon" title="JSON" aria-label="JSON" aria-pressed="false">
+                <i data-i="code"></i>
+              </button>
+            </div>
+            <button id="save" class="icon" title="Download data" aria-label="Download data" disabled>
+              <i data-i="download"></i>
+            </button>
+            <button class="icon expand" aria-label="Expand results" title="Expand">
+              <i data-i="full"></i>
+            </button>
+          </div>
+          <div id="empty">
+            <span class="empty-mark" aria-hidden="true">[<span>···</span>]</span>
+            <strong>No records yet</strong>
+
+            <button id="demo"><i data-i="flask"></i>Try the example</button>
+          </div>
+          <div id="rows" hidden></div>
+        </article>
+      </div>
+    </main>
+    <dialog id="modal">
+      <div class="dialog-head">
+        <h2></h2>
+        <button class="icon close" aria-label="Close"><i data-i="close"></i></button>
+      </div>
+      <div class="content"></div>
+    </dialog>
+    <dialog id="big"></dialog>
+  </body>
+</html>

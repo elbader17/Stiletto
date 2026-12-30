@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -54,7 +55,7 @@ func TestDiscoverConservativeKeysAndPagination(t *testing.T) {
 	for _, next := range []string{`<a class="next" rel="nofollow" href="/2">More</a>`, `<a class="next" href="https://other.invalid/">Other</a>`, `<meta name="robots" content="nofollow"><a rel="next" href="/2">More</a>`} {
 		s := spec.Spec{Seeds: []string{"https://example.invalid/"}}
 		row := `<div class="product-card"><h4><a href="/same">Lamp</a></h4><span class="price">Contact us</span></div>`
-		_, err := inspect(&s, []byte(row+row+next), "text/html", "", nil)
+		_, err := inspect(context.Background(), &s, []byte(row+row+next), "text/html", "", nil)
 		if err != nil || s.Items != "div.product-card" || len(s.Key) != 0 || s.Follow != "" || s.Fields["price"].Type != "string" {
 			t.Fatal(err, s)
 		}

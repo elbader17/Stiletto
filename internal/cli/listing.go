@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"context"
+	"errors"
 	"strings"
 
 	"github.com/PuerkitoBio/goquery"
@@ -71,7 +73,7 @@ func listingSelector(doc *goquery.Document) string {
 	return best
 }
 
-func inferHTML(s *spec.Spec, doc *goquery.Document, body []byte, media, robots string, tags map[string]bool) error {
+func inferHTML(ctx context.Context, s *spec.Spec, doc *goquery.Document, body []byte, media, robots string, tags map[string]bool) error {
 	s.Fields = map[string]spec.Field{"title": {Sources: []spec.Field{{JSONLD: "$.name"}, {Meta: "og:title"}, {CSS: "h1"}, {CSS: "title"}}}}
 	s.Items = listingSelector(doc)
 	rows := doc.Selection
@@ -108,13 +110,14 @@ func inferHTML(s *spec.Spec, doc *goquery.Document, body []byte, media, robots s
 		s.Fields["image_url"] = spec.Field{Type: "url", Sources: []spec.Field{{JSONLD: "$.image"}, {Meta: "og:image"}, {CSS: "img[srcset]", Attr: "srcset"}, {CSS: "img[src]", Attr: "src"}}}
 	}
 	if !tags["nofollow"] {
+		base := extract.DocumentBase(s.Seeds[0], doc)
 		for _, sel := range []string{"a[rel~=next]", "li.next a[href]", "a.next[href]", "a[aria-label='Next']"} {
 			a := doc.Find(sel)
 			if a.Length() != 1 || extract.Directives(a.AttrOr("rel", ""))["nofollow"] {
 				continue
 			}
 			href := strings.TrimSpace(a.AttrOr("href", ""))
-			u, err := frontier.Normalize(s.Seeds[0], href)
+			u, err := frontier.Normalize(base, href)
 			if err == nil && href != "" && u != s.Seeds[0] && s.Allowed().Allows(u) {
 				s.Follow = sel
 				break
@@ -138,7 +141,13 @@ func inferHTML(s *spec.Spec, doc *goquery.Document, body []byte, media, robots s
 		if err != nil {
 			return err
 		}
-		sample, err := x.Extract(s.Seeds[0], body, media, robots)
+		sample, err := x.ExtractContext(ctx, s.Seeds[0], body, media, robots)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if errors.Is(err, extract.ErrSampleLimit) {
+			return err
+		}
 		if err != nil {
 			if name == "price" {
 				field.Type = "string"

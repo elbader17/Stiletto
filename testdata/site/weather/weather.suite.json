@@ -1,0 +1,6 @@
+{
+  "fixtures": [
+    {"file": "first.json", "expect_count": 2, "expect_links": ["second.json"]},
+    {"file": "second.json", "url": "second.json", "depth": 1, "expect_links": [], "expect": [{"station": "West", "temperature": 20}]}
+  ]
+}

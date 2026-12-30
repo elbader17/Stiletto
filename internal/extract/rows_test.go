@@ -16,7 +16,7 @@ import (
 )
 
 func TestConcurrentCatalogsMatchSerial(t *testing.T) {
-	for _, kind := range []string{"html", "regex", "json", "csv"} {
+	for _, kind := range []string{"html", "regex", "json", "jsonl", "csv"} {
 		t.Run(kind, func(t *testing.T) {
 			s, body, media := catalogFixture(kind, 1031)
 			if kind == "html" {

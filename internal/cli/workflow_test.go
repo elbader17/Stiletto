@@ -55,6 +55,14 @@ func TestDiscoverAndOfflineDiagnosis(t *testing.T) {
 	if !strings.Contains(report, "Open Graph") || !strings.Contains(report, "books.csv") || !strings.Contains(report, "RSS") || strings.Contains(report, "ignore.csv") {
 		t.Fatal(report)
 	}
+	var draft struct {
+		Spec string `json:"spec"`
+	}
+	if err := json.Unmarshal([]byte(report), &draft); err != nil || draft.Spec != contents(t, filepath.Join(dest, "spider.yaml")) {
+		t.Fatal("expected reusable YAML in discovery report", err)
+	}
+	args, _ := json.Marshal(draft)
+	invoke(t, "plan", string(args), 0)
 	command(t, 0, "validate", filepath.Join(dest, "spider.yaml"))
 	if !strings.Contains(contents(t, filepath.Join(dest, "sources.html")), "books.csv") {
 		t.Fatal("missing reference")

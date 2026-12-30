@@ -1,0 +1,7 @@
+{
+  "observations": [
+    {"station": "North", "temperature": 15.5},
+    {"station": "East", "temperature": 11}
+  ],
+  "links": {"next": "second.json"}
+}

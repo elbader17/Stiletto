@@ -1,0 +1,18 @@
+{
+  "previous": 2,
+  "fixtures": [
+    {
+      "file": "catalog.html",
+      "url": "/catalog.html",
+      "expect_links": ["catalog-2.html"],
+      "expect": [{"isbn": "001", "title": "The Lighthouse", "price": 12.5}]
+    },
+    {
+      "file": "catalog-2.html",
+      "url": "/catalog-2.html",
+      "depth": 1,
+      "expect_links": [],
+      "expect": [{"isbn": "002", "title": "River Atlas", "price": 18}]
+    }
+  ]
+}

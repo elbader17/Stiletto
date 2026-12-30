@@ -12,15 +12,28 @@ bin/stiletto discover https://example.invalid/catalog --fixture testdata/site/ca
 
 A live inspection checks the seed through the crawl gateway. Use a final, public document URL. A redirect requires choosing its destination explicitly. A local fixture makes no requests. Supply a real operator contact for live sites.
 
-Discovery lists up to 500 references from the document and the already retrieved robots policy. It recognizes sitemaps, RSS, Atom, structured metadata, links to published CSV, JSON and XML files, and links declaring API documentation. It respects content and link directives. A reference identifies a candidate for review. The command makes no requests to those candidates and grants them no additional scope.
+Discovery lists up to 500 references from the document and the already retrieved robots policy. It recognizes sitemaps, RSS, Atom, structured metadata, links to published CSV, JSON, JSON Lines and XML files, and links declaring API documentation. It respects content and link directives. A reference identifies a candidate for review. The command makes no requests to those candidates and grants them no additional scope.
 
-Standard output contains JSON. A new `--out` directory receives `sources.csv`, `sources.html` and `spider.yaml`. Inspect field names, row selectors, identities and scope before accepting a proposal. Use `dry-run` on a saved fixture. Add reviewed data links under `cdn_sources` as described in the [scraping guide](scraping-techniques.md).
+Standard output contains JSON. Its `spec` field contains the same reusable YAML as `spider.yaml`. A new `--out` directory also receives `sources.csv` and `sources.html`. Inspect field names, row selectors, identities and scope before accepting a proposal. Use `preview` on a saved fixture. Add reviewed data links under `cdn_sources` as described in the [scraping guide](scraping-techniques.md).
 
 ### Review an inferred listing
 
 For HTML catalogs, `discover` compares article, list and product containers, checking their headings, links, images and prices. It favors full titles in heading link attributes. It can propose availability, product URLs and prices when the sample supports them. A product URL becomes the record key only when all sample rows have distinct normalized links. Prices that fail currency conversion stay as text. Common next links are considered only when they are unambiguous, in scope and eligible for traversal.
 
 The command tests the proposed selectors against the single response in memory. `sample_records` gives the number of rows matched in this sample. It excludes later pages. Review the result before crawling. A small count can indicate a layout the heuristics did not recognize. No image download is enabled automatically.
+
+For JSON and JSON Lines, discovery looks for scalar fields in the first 100 rows. It can infer numeric and boolean types and keeps identifiers as strings. CSV columns start as text. With two or more extracted records, a complete, unique `id`, `sku`, `isbn`, `gtin` or `uuid` can become the proposed key. Verify uniqueness across pages. For JSON, review any proposed `json_next` against the publisher's documentation.
+
+### Test a revision on saved pages
+
+`verify` checks each page, resolves the winning record for each key and evaluates quality thresholds. A suite can include a prior row count for the drop check. `compare` runs both spiders on the same pages. A change of selector that preserves a value leaves the record unchanged.
+
+```sh
+bin/stiletto verify examples/verified.yaml testdata/site/books.suite.json
+bin/stiletto compare examples/catalog.yaml examples/verified.yaml testdata/site/books.suite.json
+```
+
+If `extraction_ok` is false, the page cannot establish that a record has disappeared. A mismatched expected value on a usable page still yields a comparison. For an assistant, pass `diagnose.candidate` to `compare` and include samples with both old and new markup. See [the tool index](../llms.txt).
 
 ## Understand crawl policy diagnostics
 

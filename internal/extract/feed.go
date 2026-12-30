@@ -2,6 +2,7 @@ package extract
 
 import (
 	"bytes"
+	"context"
 	"encoding/xml"
 	"fmt"
 	"io"
@@ -13,7 +14,12 @@ import (
 
 // Sources reads only documented sitemap, RSS and Atom entry points.
 func Sources(kind, sourceURL string, body []byte) ([]sdk.Task, error) {
+	return SourcesContext(context.Background(), kind, sourceURL, body)
+}
+
+func SourcesContext(ctx context.Context, kind, sourceURL string, body []byte) ([]sdk.Task, error) {
 	const atom = "http://www.w3.org/2005/Atom"
+	budget := budgetFrom(ctx)
 	dec := xml.NewDecoder(bytes.NewReader(body))
 	type element struct {
 		name xml.Name
@@ -21,16 +27,31 @@ func Sources(kind, sourceURL string, body []byte) ([]sdk.Task, error) {
 	}
 	var stack []element
 	var tasks []sdk.Task
+	var linkErr error
+	var hasRoot bool
 	add := func(base, href, kind string) {
 		if strings.TrimSpace(href) != "" {
 			if u, err := frontier.Normalize(base, href); err == nil {
+				if !budget.consume(len(u)) {
+					linkErr = ErrSampleLimit
+					return
+				}
 				tasks = append(tasks, sdk.Task{URL: u, Kind: kind})
 			}
 		}
 	}
 	for {
+		if linkErr != nil {
+			return nil, linkErr
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		tok, err := dec.Token()
 		if err == io.EOF {
+			if !hasRoot {
+				return nil, fmt.Errorf("missing %s root element", kind)
+			}
 			break
 		}
 		if err != nil {
@@ -40,6 +61,10 @@ func Sources(kind, sourceURL string, body []byte) ([]sdk.Task, error) {
 		case xml.StartElement:
 			name := el.Name.Local
 			if len(stack) == 0 {
+				if hasRoot {
+					return nil, fmt.Errorf("multiple %s root elements", kind)
+				}
+				hasRoot = true
 				if kind == "sitemap" && name != "sitemapindex" && name != "urlset" {
 					return nil, fmt.Errorf("unexpected sitemap root %q", name)
 				}
@@ -59,6 +84,9 @@ func Sources(kind, sourceURL string, body []byte) ([]sdk.Task, error) {
 						base, err = frontier.Normalize(base, a.Value)
 						if err != nil {
 							return nil, fmt.Errorf("invalid feed xml:base: %w", err)
+						}
+						if !budget.consume(len(base)) {
+							return nil, ErrSampleLimit
 						}
 					}
 				}

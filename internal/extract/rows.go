@@ -19,6 +19,9 @@ func (x *Extractor) batch(ctx context.Context, result *Result, n int, read func(
 	if n == 0 {
 		return ctx.Err()
 	}
+	if b := x.budget; b != nil && (b.rows.Add(-int64(n)) < 0 || b.fields.Add(-int64(n)*int64(len(x.fields))) < 0) {
+		return ErrSampleLimit
+	}
 	// Borrow only idle slots. Waiting for a second slot could deadlock when
 	// several origins finish fetching at the same time.
 	workers := 1

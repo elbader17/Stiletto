@@ -1,0 +1,14 @@
+version: 1
+name: paged-observations
+contact: operator@example.invalid
+seeds: [http://127.0.0.1:8080/weather/first.json]
+scope:
+  http://127.0.0.1:8080: [/weather/]
+json_items: '$.observations[*]'
+json_next: '$.links.next'
+fields:
+  station: {jsonpath: '$.station', required: true}
+  temperature: {jsonpath: '$.temperature', type: number, required: true}
+key: [station]
+quality: {min_records: 3, unique_keys: true}
+limits: {depth: 1, pages: 2, delay: 250ms}

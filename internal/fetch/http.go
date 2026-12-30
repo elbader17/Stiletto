@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"time"
@@ -21,7 +22,15 @@ type Client struct {
 }
 
 func New(contact, proxy string, timeout time.Duration, maxBytes int64) (*Client, error) {
+	return NewWithDialer(contact, proxy, timeout, maxBytes, nil)
+}
+
+// NewWithDialer lets a host application restrict connections at dial time.
+func NewWithDialer(contact, proxy string, timeout time.Duration, maxBytes int64, dialer *net.Dialer) (*Client, error) {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
+	if dialer != nil {
+		tr.DialContext = dialer.DialContext
+	}
 	tr.Proxy = nil
 	tr.MaxConnsPerHost = 1
 	tr.MaxIdleConnsPerHost = 1

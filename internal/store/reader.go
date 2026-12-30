@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+
+	"stiletto/internal/spec"
 )
 
 type queryer interface {
@@ -24,6 +26,16 @@ func (s *DB) reader() queryer {
 
 // OpenReader takes a consistent snapshot without taking the runner lease.
 func OpenReader(ctx context.Context, location, job string) (*DB, error) {
+	return openReader(ctx, location, job, "")
+}
+
+// OpenSnapshot binds an analysis to the exact spec that published its rows.
+// Other readers (for example replay) can deliberately use replacement selectors.
+func OpenSnapshot(ctx context.Context, location string, spider spec.Spec) (*DB, error) {
+	return openReader(ctx, location, spider.Name, spider.Hash())
+}
+
+func openReader(ctx context.Context, location, job, expected string) (*DB, error) {
 	driver := "sqlite"
 	opts := &sql.TxOptions{ReadOnly: true}
 	if strings.HasPrefix(location, "postgres://") || strings.HasPrefix(location, "postgresql://") {
@@ -47,14 +59,18 @@ func OpenReader(ctx context.Context, location, job string) (*DB, error) {
 		s.Close()
 		return nil, e
 	}
-	var found int
-	e = s.read.QueryRowContext(ctx, "SELECT 1 FROM jobs WHERE job=$1", job).Scan(&found)
+	var found string
+	e = s.read.QueryRowContext(ctx, "SELECT hash FROM jobs WHERE job=$1", job).Scan(&found)
 	if e != nil {
 		s.Close()
 		if errors.Is(e, sql.ErrNoRows) {
 			return nil, fmt.Errorf("no checkpoint for spider %q", job)
 		}
 		return nil, e
+	}
+	if expected != "" && found != expected {
+		s.Close()
+		return nil, fmt.Errorf("checkpoint does not match this spec, use the spec that produced the snapshot")
 	}
 	return s, nil
 }
