@@ -7,9 +7,41 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"stiletto/pkg/sdk"
 	"testing"
+	"time"
+
+	"stiletto/pkg/sdk"
 )
+
+func TestPostgresOpenDuringWrite(t *testing.T) {
+	dsn := os.Getenv("STILETTO_TEST_POSTGRES")
+	if dsn == "" {
+		t.Skip("requires STILETTO_TEST_POSTGRES")
+	}
+	ctx := context.Background()
+	writer, err := Open(ctx, dsn, t.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	tx, err := writer.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	// Keep the same relation locks as an in-progress catalog write. A second
+	// job must be able to open an initialized schema before the writer commits.
+	if _, err = tx.ExecContext(ctx, "LOCK TABLE tasks, records, candidates, events IN ROW EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	bounded, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	other, err := OpenWorker(bounded, dsn, t.Name()+"-worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.Close()
+}
 
 func TestDistributedOriginLease(t *testing.T) {
 	dsn := os.Getenv("STILETTO_TEST_POSTGRES")

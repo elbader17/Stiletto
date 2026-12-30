@@ -133,22 +133,16 @@ func open(ctx context.Context, location, job string, shared bool) (*DB, error) {
 	for _, ddl := range []string{
 		"CREATE TABLE IF NOT EXISTS jobs(job TEXT PRIMARY KEY, hash TEXT NOT NULL)",
 		"CREATE TABLE IF NOT EXISTS tasks(job TEXT, url TEXT, origin TEXT NOT NULL, depth INTEGER, parent TEXT, kind TEXT, hops INTEGER, status TEXT, PRIMARY KEY(job,url))",
-		"CREATE INDEX IF NOT EXISTS tasks_pending ON tasks(job,status,depth,url)",
 		"CREATE TABLE IF NOT EXISTS hosts(job TEXT, origin TEXT, stop TEXT, budget TEXT, PRIMARY KEY(job,origin))",
 		"CREATE TABLE IF NOT EXISTS blobs(hash TEXT PRIMARY KEY, body BYTEA NOT NULL)",
 		"CREATE TABLE IF NOT EXISTS pages(job TEXT,url TEXT,hash TEXT,raw_hash TEXT,screenshot_hash TEXT,media TEXT,robots TEXT,etag TEXT,modified TEXT,egress TEXT,PRIMARY KEY(job,url))",
 		"CREATE TABLE IF NOT EXISTS records(job TEXT,id TEXT,url TEXT,payload TEXT,fingerprint TEXT,PRIMARY KEY(job,id))",
-		"CREATE INDEX IF NOT EXISTS records_url ON records(job,url)",
 		"CREATE TABLE IF NOT EXISTS photos(job TEXT,url TEXT,digest TEXT,format TEXT,ts BIGINT,PRIMARY KEY(job,url))",
 		"CREATE TABLE IF NOT EXISTS photo_data(digest TEXT PRIMARY KEY,body BYTEA NOT NULL)",
 		"CREATE TABLE IF NOT EXISTS candidates(job TEXT,url TEXT,id TEXT,payload TEXT,fingerprint TEXT,priority INTEGER,PRIMARY KEY(job,url,id))",
-		"CREATE INDEX IF NOT EXISTS candidates_keys ON candidates(job,id,priority,url)",
 		"CREATE TABLE IF NOT EXISTS schedule(job TEXT,url TEXT,due BIGINT,PRIMARY KEY(job,url))",
 		"CREATE TABLE IF NOT EXISTS events(seq " + seq + ",job TEXT,at TEXT,kind TEXT,url TEXT,details TEXT)",
-		"CREATE INDEX IF NOT EXISTS events_kind ON events(job,kind,seq)",
 		"CREATE TABLE IF NOT EXISTS deliveries(job TEXT,destination TEXT,cursor BIGINT,PRIMARY KEY(job,destination))",
-
-		"CREATE INDEX IF NOT EXISTS events_job ON events(job,at)",
 	} {
 		if _, e = schemaTx.ExecContext(ctx, ddl); e != nil {
 			schemaTx.Rollback()
@@ -156,12 +150,51 @@ func open(ctx context.Context, location, job string, shared bool) (*DB, error) {
 			return nil, e
 		}
 	}
+	if e = ensureIndexes(ctx, schemaTx, s.pg); e != nil {
+		schemaTx.Rollback()
+		s.Close()
+		return nil, e
+	}
 	if e = schemaTx.Commit(); e != nil {
 		s.Close()
 		return nil, e
 	}
 	return s, nil
 }
+
+// PostgreSQL takes a SHARE lock on the table even for CREATE INDEX IF NOT
+// EXISTS. Taking several of those locks during startup can deadlock with a
+// running job. Check the catalog under the schema advisory lock first.
+func ensureIndexes(ctx context.Context, tx *sql.Tx, pg bool) error {
+	for _, idx := range []struct{ name, table, columns string }{
+		{"tasks_pending", "tasks", "job,status,depth,url"},
+		{"records_url", "records", "job,url"},
+		{"candidates_keys", "candidates", "job,id,priority,url"},
+		{"events_kind", "events", "job,kind,seq"},
+		{"events_job", "events", "job,at"},
+	} {
+		if pg {
+			var exists bool
+			err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+				SELECT 1 FROM pg_catalog.pg_index i
+				JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
+				WHERE i.indrelid = pg_catalog.to_regclass($1) AND c.relname = $2
+			)`, idx.table, idx.name).Scan(&exists)
+			if err != nil {
+				return err
+			}
+			if exists {
+				continue
+			}
+		}
+		ddl := fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s ON %s(%s)", idx.name, idx.table, idx.columns)
+		if _, err := tx.ExecContext(ctx, ddl); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *DB) Close() {
 	if s.read != nil {
 		s.read.Rollback()
